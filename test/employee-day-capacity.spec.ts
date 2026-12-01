@@ -1,5 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { SequenceService } from '../src/common/database/sequence.service.js';
 import { EmployeesService } from '../src/modules/employees/employees.service.js';
 import { PickupsService } from '../src/modules/pickups/pickups.service.js';
@@ -9,6 +8,7 @@ import { maxPickupsPerEmployeePerDay } from '../src/common/utils/capacity.util.j
 const OID = (n: number) => n.toString(16).padStart(24, '0');
 
 describe('Daily pickup limit per employee', () => {
+  afterEach(() => vi.unstubAllEnvs());
   it('defaults to 3 and can be set from the environment', () => {
     const saved = process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
     try {
@@ -57,64 +57,68 @@ describe('Daily pickup limit per employee', () => {
   });
 
   function buildAssign(alreadyThatDay: number) {
+    vi.stubEnv('ENABLE_VERIFIED_DISPATCH_ASSIGNMENT', 'true');
     const pickup: any = {
       _id: OID(50),
       pickupCode: 'AK-TEST',
       scheduledDate: '2026-11-05',
+      divisionId: OID(500),
+      estimatedWeightSnapshot: { maxGrams: 10000 },
+      timeSlotId: 'SLOT-AM',
       status: PickupStatus.SCHEDULED,
       customerId: OID(9),
     };
-    const countDocuments = vi.fn(async () => alreadyThatDay);
+    const countDocuments = vi.fn(() => ({ session: vi.fn(async () => alreadyThatDay) }));
     const transition = vi.fn(async ({ pickup: p }: any) => p);
+    const lock = vi.fn();
     const service = new PickupsService(
-      { findById: vi.fn(async () => pickup), countDocuments } as any,
+      { findById: vi.fn(() => ({ session: vi.fn(async () => pickup) })), findOne: vi.fn(() => ({ select: vi.fn(() => ({ session: vi.fn(async () => null) })) })), countDocuments, find: vi.fn(() => ({ select: vi.fn(() => ({ session: vi.fn(async () => []) })) })) } as any,
       {} as any,
       {} as any,
       {} as any,
       {} as any,
       {
-        findById: vi.fn(async () => ({
+        findById: vi.fn(() => ({ session: vi.fn(async () => ({
           _id: OID(101),
           userId: OID(1),
           employeeCode: 'EMP-1',
           fullName: 'Ramesh',
           status: 'APPROVED',
-        })),
+          onDuty: true,
+          divisionId: OID(500),
+        })) })),
       } as any,
-      { find: vi.fn(async () => []) } as any,
+      { find: vi.fn(() => ({ session: vi.fn(async () => []) })) } as any,
       {} as any,
       { transition } as any,
-      {} as any,
+      { getNextSequence: lock } as any,
     );
-    return { service, countDocuments, transition };
+    (service as any).transactionRunner = { runInTransaction: (fn: any) => fn({}) };
+    (service as any).vehicleModel = { findOne: vi.fn(() => ({ session: vi.fn(async () => ({ registrationNumber: 'AP1', vehicleType: 'BIKE', divisionId: OID(500), status: 'ACTIVE', maxStops: 20, capacityKg: 500 })) })) };
+    (service as any).userModel = { findById: vi.fn(() => ({ session: vi.fn(async () => ({ status: 'ACTIVE', roles: ['EMPLOYEE'] })) })) };
+    const assignAsSuperAdmin = service.assignPickup.bind(service);
+    service.assignPickup = ((id: string, actor: string, dto: any) => assignAsSuperAdmin(id, actor, dto, 'SUPER_ADMIN')) as any;
+    return { service, countDocuments, transition, lock };
   }
 
-  it('refuses a 4th pickup for the same day, counting only that employee on that date', async () => {
+  it('does not block a manual assignment because of unrelated daily workload totals', async () => {
     const { service, countDocuments, transition } = buildAssign(3);
-    await expect(
-      service.assignPickup(OID(50), OID(8), { employeeProfileId: OID(101), vehicleType: 'BIKE', vehicleNumber: 'AP1' } as any),
-    ).rejects.toThrow(BadRequestException);
-    await expect(
-      service.assignPickup(OID(50), OID(8), { employeeProfileId: OID(101), vehicleType: 'BIKE', vehicleNumber: 'AP1' } as any),
-    ).rejects.toThrow(/already has 3 pickups on 2026-11-05/);
-
-    const filter = (countDocuments.mock.calls[0] as any[])[0];
-    expect(filter.scheduledDate).toBe('2026-11-05');
-    expect(filter['assignment.employeeProfileId']).toBe(OID(101));
-    expect(filter._id).toEqual({ $ne: OID(50) });
-    expect(filter.status.$in).not.toContain(PickupStatus.CANCELLED);
-    expect(transition).not.toHaveBeenCalled();
+    await service.assignPickup(OID(50), OID(8), { employeeProfileId: OID(101), vehicleType: 'BIKE', vehicleNumber: 'AP1' } as any);
+    expect(countDocuments).not.toHaveBeenCalled();
+    expect(transition).toHaveBeenCalledTimes(1);
   });
 
   it('allows the 3rd pickup of the day, and any pickup on a day with fewer than 3', async () => {
     for (const already of [0, 1, 2]) {
-      const { service, transition } = buildAssign(already);
+      const { service, transition, lock } = buildAssign(already);
       await service.assignPickup(OID(50), OID(8), {
         employeeProfileId: OID(101),
         vehicleType: 'BIKE',
         vehicleNumber: 'AP1',
       } as any);
       expect(transition).toHaveBeenCalledTimes(1);
+      expect(lock).toHaveBeenCalledWith(`employee-assignment:${OID(101)}:2026-11-05`, 0, expect.anything());
+      expect(transition.mock.calls[0][0]).toHaveProperty('session');
     }
   });
 });

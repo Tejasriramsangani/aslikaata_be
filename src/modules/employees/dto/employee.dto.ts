@@ -5,6 +5,8 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsInt,
+  Min,
 } from 'class-validator';
 import { DocType, DocumentStatus } from '../schemas/employee-document.schema.js';
 import { EmployeeStatus } from '../schemas/employee-profile.schema.js';
@@ -29,6 +31,19 @@ export class CreateEmployeeProfileDto {
   @IsOptional()
   @IsString()
   vehicleNumber?: string;
+}
+
+/** Provider-signed upload response; ownership and signature are checked by the service. */
+export class ConfirmEmployeePhotoDto {
+  @IsString() @IsNotEmpty() publicId: string;
+  @IsInt() @Min(1) version: number;
+  @IsString() @IsNotEmpty() signature: string;
+  @IsString() @IsNotEmpty() secureUrl: string;
+  @IsString() @IsNotEmpty() resourceType: string;
+  @IsString() @IsNotEmpty() format: string;
+  @IsInt() @Min(1) bytes: number;
+  @IsInt() @Min(1) width: number;
+  @IsInt() @Min(1) height: number;
 }
 
 export class UploadEmployeeDocumentDto {

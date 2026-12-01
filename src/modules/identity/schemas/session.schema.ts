@@ -22,6 +22,11 @@ export class Session {
 
   @Prop({ type: Date, default: null })
   revokedAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  reauthenticatedAt?: Date | null;
+
+  createdAt?: Date;
 }
 
 export const SessionSchema = SchemaFactory.createForClass(Session);

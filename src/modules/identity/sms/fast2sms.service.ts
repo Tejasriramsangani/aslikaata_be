@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ISmsService } from './sms.interface.js';
+import { ISmsService, type OtpDeliveryContext } from './sms.interface.js';
 
 const FAST2SMS_URL = 'https://www.fast2sms.com/dev/bulkV2';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -30,6 +30,12 @@ export function fitSingleSms(text: string): string {
 }
 
 export function buildOtpMessage(otp: string, purpose: string): string {
+  if (purpose === 'PICKUP_CASH_RECEIPT_ACKNOWLEDGMENT') {
+    return `${otp} is your ASLI KAATA cash receipt acknowledgment code. Share it only after you have physically received the full cash amount for your pickup. Valid for 30 minutes.`;
+  }
+  if (purpose === 'PICKUP_TRANSACTION_AUTHORIZATION') {
+    return `${otp} is your ASLI KAATA pickup transaction authorization code. Check the final amount and payment method before sharing it. Valid for 30 minutes.`;
+  }
   if (purpose === 'PICKUP_COMPLETION') {
     return `${otp} is your ASLI KAATA pickup completion code. Share it with the picker only after you receive your payment. Valid for 5 minutes.`;
   }
@@ -51,11 +57,24 @@ export class Fast2SmsService implements ISmsService {
     this.route = this.configService.get<string>('FAST2SMS_ROUTE', 'q') === 'otp' ? 'otp' : 'q';
   }
 
-  async sendOtp(mobile: string, otp: string, purpose: string): Promise<boolean> {
+  async sendOtp(mobile: string, otp: string, purpose: string, context?: OtpDeliveryContext): Promise<boolean> {
+    const isFinancialOtp =
+      purpose === 'PICKUP_TRANSACTION_AUTHORIZATION' || purpose === 'PICKUP_CASH_RECEIPT_ACKNOWLEDGMENT';
+    if (isFinancialOtp && process.env.NODE_ENV === 'production' && !context?.externalTemplateRef) {
+      this.logger.error(`[Fast2SMS] Blocked financial OTP (${purpose}) in production: approved external template ref is missing.`);
+      return false;
+    }
+    if (isFinancialOtp && this.route === 'otp' && !context?.externalTemplateRef) {
+      this.logger.error(`[Fast2SMS] Blocked financial OTP (${purpose}) on generic login 'otp' route without approved external template.`);
+      return false;
+    }
+    const senderId = this.configService.get<string>('FAST2SMS_SENDER_ID')?.trim();
     const payload: Record<string, string> =
-      this.route === 'otp'
-        ? { route: 'otp', variables_values: otp }
-        : { route: 'q', message: fitSingleSms(buildOtpMessage(otp, purpose)) };
+      isFinancialOtp && context?.externalTemplateRef && senderId
+        ? { route: 'dlt', sender_id: senderId, message: context.externalTemplateRef, variables_values: otp }
+        : this.route === 'otp'
+          ? { route: 'otp', variables_values: otp }
+          : { route: 'q', message: fitSingleSms(buildOtpMessage(otp, purpose)) };
 
     const ok = await this.dispatch(mobile, payload, `OTP (${purpose})`);
     if (!ok && process.env.NODE_ENV !== 'production') {

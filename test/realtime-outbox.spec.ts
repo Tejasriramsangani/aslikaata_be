@@ -5,7 +5,7 @@ import { OutboxController } from '../src/modules/outbox/outbox.controller.js';
 import { OutboxStatus } from '../src/common/outbox/outbox-event.schema.js';
 import { PickupStatus } from '../src/modules/pickups/schemas/pickup-status.enum.js';
 import { UserRole } from '../src/common/decorators/roles.decorator.js';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 
 describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
   let mockJwtService: any;
@@ -18,8 +18,14 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
     };
     mockConfigService = {
       get: vi.fn().mockImplementation((key: string, defaultVal: any) => defaultVal),
+      getOrThrow: vi.fn().mockReturnValue('secret'),
     };
-    gateway = new RealtimeGateway(mockJwtService, mockConfigService);
+    const query = (value: any) => ({ select: () => ({ lean: async () => value }) });
+    const employee = { findOne: () => query({ _id: 'employee' }) };
+    const user = { findById: () => query({ status: 'ACTIVE', roles: mockJwtService.verify.mock.results.at(-1)?.value?.roles || [] }) };
+    const admin = { findOne: () => query(mockJwtService.verify.mock.results.at(-1)?.value?.staffRole ? { role: 'SUPER_ADMIN' } : null) };
+    const session = { findOne: () => query({ _id: 'aaaaaaaaaaaaaaaaaaaaaaaa' }) };
+    gateway = new RealtimeGateway(mockJwtService, mockConfigService, {} as any, employee as any, user as any, admin as any, session as any);
     gateway.server = {
       to: vi.fn().mockReturnValue({
         emit: vi.fn(),
@@ -51,7 +57,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
       mockJwtService.verify.mockReturnValue({
         sub: 'emp-user-123',
         roles: [UserRole.EMPLOYEE],
-        sessionId: 'sess-abc',
+        sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
       });
 
       await gateway.handleConnection(mockSocket);
@@ -75,6 +81,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
         sub: 'admin-user-1',
         roles: [UserRole.ADMIN],
         staffRole: 'SUPER_ADMIN',
+        sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
       });
 
       await gateway.handleConnection(mockSocket);
@@ -92,7 +99,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
         join: vi.fn(),
         disconnect: vi.fn(),
       };
-      mockJwtService.verify.mockReturnValue({ sub: 'odd-1', roles: [UserRole.ADMIN] });
+      mockJwtService.verify.mockReturnValue({ sub: 'odd-1', roles: [UserRole.ADMIN], sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa' });
 
       await gateway.handleConnection(mockSocket);
 
@@ -109,15 +116,15 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
       expect(mockSocket.join).not.toHaveBeenCalled();
     });
 
-    it('Task 6.1.3: should handle join_pickup_room', () => {
+    it('rejects invalid pickup room identifiers', async () => {
       const mockSocket: any = {
         data: { user: { userId: 'cust-1' } },
         join: vi.fn(),
       };
 
-      const res = gateway.handleJoinPickupRoom(mockSocket, { pickupId: 'pick-100' });
-      expect(res.success).toBe(true);
-      expect(mockSocket.join).toHaveBeenCalledWith('pickup:pick-100');
+      const res = await gateway.handleJoinPickupRoom(mockSocket, { pickupId: 'pick-100' });
+      expect(res.success).toBe(false);
+      expect(mockSocket.join).not.toHaveBeenCalled();
     });
   });
 
@@ -148,7 +155,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
 
     it('Task 6.2.1: should allow GPS stream when pickup is strictly ON_THE_WAY', async () => {
       const mockEmployee = { _id: 'emp-prof-1', fullName: 'Ramesh Patel' };
-      const mockPickup = { _id: 'p-1', status: PickupStatus.ON_THE_WAY };
+      const mockPickup = { _id: 'p-1', status: PickupStatus.ON_THE_WAY, assignment: { employeeProfileId: 'emp-prof-1' } };
 
       mockEmployeeProfileModel.findOne.mockResolvedValue(mockEmployee);
       mockPickupModel.findById.mockResolvedValue(mockPickup);
@@ -171,7 +178,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
 
     it('Task 6.2.1: should reject GPS streaming if pickup status is NOT ON_THE_WAY', async () => {
       const mockEmployee = { _id: 'emp-prof-1', fullName: 'Ramesh Patel' };
-      const mockPickup = { _id: 'p-1', status: PickupStatus.ARRIVED };
+      const mockPickup = { _id: 'p-1', status: PickupStatus.ARRIVED, assignment: { employeeProfileId: 'emp-prof-1' } };
 
       mockEmployeeProfileModel.findOne.mockResolvedValue(mockEmployee);
       mockPickupModel.findById.mockResolvedValue(mockPickup);
@@ -238,6 +245,24 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
       expect(result.failed).toBe(0);
       expect(mockEvent.status).toBe(OutboxStatus.PUBLISHED);
       expect(emitSpy).toHaveBeenCalledWith('p-1', 'pickup.status_changed', mockEvent.payload);
+    });
+
+    it('delivers cash custody restriction changes to the affected employee and Admin dashboard', async () => {
+      const event = {
+        _id: 'evt-cash-suspension', eventType: 'employee.cash-custody-restriction-changed',
+        payload: { employeeUserId: 'employee-user', employeeProfileId: 'profile-1', suspended: true },
+        status: OutboxStatus.PENDING, retryCount: 0, save: vi.fn().mockResolvedValue(true),
+      };
+      mockOutboxModel.find.mockReturnValue({ sort: vi.fn().mockReturnThis(), limit: vi.fn().mockResolvedValue([event]) });
+      const employeeSpy = vi.spyOn(gateway, 'emitToEmployee');
+      const adminSpy = vi.spyOn(gateway, 'emitToAdminDashboard');
+
+      const result = await outboxService.processPendingEvents();
+
+      expect(result).toEqual({ processed: 1, failed: 0 });
+      expect(employeeSpy).toHaveBeenCalledWith('employee-user', 'employee.cash-custody-restriction-changed', event.payload);
+      expect(adminSpy).toHaveBeenCalledWith('employee.cash-custody-restriction-changed', event.payload);
+      expect(event.status).toBe(OutboxStatus.PUBLISHED);
     });
 
     it('Task 6.3.1: should increment retryCount on processing error and retry up to 5 times', async () => {

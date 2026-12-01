@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
+import type { CatalogImageAsset } from '../../../common/utils/cloudinary.util.js';
 
 export type ScrapCategoryDocument = HydratedDocument<ScrapCategory>;
 
@@ -14,6 +15,12 @@ export class ScrapCategory {
   @Prop({ type: String, default: null })
   iconUrl?: string | null;
 
+  @Prop({ type: String, default: '' })
+  description?: string;
+
+  @Prop({ type: Object, default: null })
+  iconAsset?: CatalogImageAsset | null;
+
   /** Emoji shown in customer & employee apps. Empty = apps fall back to a generic icon. */
   @Prop({ type: String, default: '' })
   emoji?: string;
@@ -23,6 +30,9 @@ export class ScrapCategory {
 
   @Prop({ default: true })
   isActive: boolean;
+
+  @Prop({ type: Date, default: null, index: true })
+  archivedAt?: Date | null;
 }
 
 export const ScrapCategorySchema = SchemaFactory.createForClass(ScrapCategory);

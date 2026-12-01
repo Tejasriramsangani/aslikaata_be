@@ -1,0 +1,22 @@
+# SE-5 requirement traceability
+
+The complete user-provided continuation brief is preserved verbatim in `SE-5-MASTER-SPECIFICATION.md`. Its numbered sections are the stable requirement identifiers used here. It requires 30 phases and 40 separately numbered acceptance scenarios from a distinct earlier master inventory; those phase/scenario identifiers are not included in the continuation attachment and are not fabricated here.
+
+| Requirement ID | Implementation status | Source location | Behavioral test | Connected acceptance | Known defect / blocker |
+| --- | --- | --- | --- | --- | --- |
+| §2 persistent specification/tracker | Implemented, source-level | `docs/scrap-photo-evidence/` | Repository review | Not applicable | The referenced original 30-phase/40-scenario inventory is still absent. |
+| §3–4 Admin large-volume reporting and employee-wise paging | Implemented, synthetic behavioral tests pass | `src/modules/pickups/admin-evidence-report.pipeline.ts`, `admin-pickup-evidence.service.ts`, controller; Admin `PickupPhotoEvidenceMonitoringScreen.tsx`; pickup/evidence indexes | `test/admin-pickup-evidence-se4.spec.ts` (10,000 pickups; 60 employee groups, later pages) | MongoDB explain, volume, memory, latency and index acceptance not run | Mingo behavior is not a MongoDB query-plan or latency benchmark. |
+| §5 mandatory evidence enforcement | Partially implemented; omission defect fixed in this continuation | `src/modules/pickups/pickups.service.ts`, `scrap-photo-evidence.service.ts` | `test/pickup-unit-valuation.spec.ts`; evidence authorization/verification tests | Persisted transaction and provider acceptance not run | Full SE-1.4 checklist and DB races remain to be independently demonstrated. |
+| §6 Customer workflow | Implemented, development checks passed | `customerApp_fe/src/components/booking/CustomerScrapPhotosSection.tsx`, `src/lib/photo-upload.ts`, related APIs | Customer cancellation tests | Authenticated browser, Cloudinary, restart/session scenarios not run | No connected Customer evidence acceptance. |
+| §7 Employee workflow | Implemented, development checks passed | `employee_fe` evidence components and API | Employee evidence/API tests (9 passed) | Native camera and connected finalization not run | No native device acceptance in this execution. |
+| §8–9 security/concurrency | Partially covered by focused behavioral tests | Backend ownership, upload, verification, finalization, access and cleanup services | Ownership, upload authorization, image validation, finalization tests | DB transaction/concurrency tests not run | 31 suite skips include non-SE and DB-dependent coverage; exact relevance needs the original scenario inventory and authorized DB. |
+| §10 media cleanup/retention | Implemented, source/tests available | Evidence cleanup service and Cloudinary utility | Focused lifecycle tests | Actual Cloudinary cleanup not run | Provider cleanup acceptance remains pending. |
+| §11–12 connected acceptance and rendered UI | Development builds and HTTP reachability only | All four applications | Isolated automated tests | Authenticated screens, screenshots, Cloudinary and MongoDB not run | Connected service credentials/session and approved isolated storage are absent. |
+| §13 Android | Customer and Employee debug APKs compiled in prior continuation | Each app's Android project | Gradle debug builds | Native permission/camera/upload/restore not run | No device attached/authorized during this acceptance run. |
+| §14 financial isolation | Existing safeguards preserved; no financial code changed here | Existing pickup/settlement/financial services | Full backend regression suite | DB before/after assertions not run | Actual connected financial before/after evidence is pending. |
+| §15 final regressions | Development checks recorded in `SE-5-EXECUTION-STATUS.md` | Backend/Admin/Customer/Employee repos | Listed there | Connected acceptance not implied | Original phase/scenario mapping remains incomplete. |
+| §16 consolidated acceptance | Open | This document and final report | N/A | Not accepted | Multiple connected and native requirements are unverified. |
+
+## Phase and scenario register
+
+This continuation references (but does not enumerate) 30 phases and 40 scenario IDs. Keep those references marked unavailable until the original inventory is attached. The exact continuation requirements above are tracked by section number; they must not be mislabeled as the absent original phase IDs.

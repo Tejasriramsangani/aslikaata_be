@@ -52,7 +52,7 @@ export class NotificationsService {
         data: input.data || {},
       });
       const view = this.toView(doc);
-      this.realtimeGateway.emitToUser(input.userId, 'notification.new', view);
+      await this.realtimeGateway.emitToUser(input.userId, 'notification.new', view);
       // Push covers users whose app is closed; it is best-effort and never throws.
       await this.pushService.sendToUser(input.userId, {
         title: input.title,

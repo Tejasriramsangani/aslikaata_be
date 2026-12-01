@@ -1,3 +1,4 @@
+import { FinancialLedgerModule } from '../finance/financial-ledger.module.js';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { Division, DivisionSchema } from './schemas/division.schema.js';
@@ -6,6 +7,7 @@ import { RouteSchedule, RouteScheduleSchema } from './schemas/route-schedule.sch
 import { Holiday, HolidaySchema } from './schemas/holiday.schema.js';
 import { RouteRun, RouteRunSchema } from './schemas/route-run.schema.js';
 import { AppSetting, AppSettingSchema } from './schemas/app-setting.schema.js';
+import { AuditLog, AuditLogSchema } from '../../common/audit/audit-log.schema.js';
 
 import { AppSettingsService } from './services/app-settings.service.js';
 import { OrderClassificationService } from './services/order-classification.service.js';
@@ -24,10 +26,13 @@ import { EmployeeRouteController } from './controllers/employee-route.controller
 import { Pickup, PickupSchema } from '../pickups/schemas/pickup.schema.js';
 import { PickupEvent, PickupEventSchema } from '../pickups/schemas/pickup-event.schema.js';
 import { Address, AddressSchema } from '../customers/schemas/address.schema.js';
+import { CustomerProfile, CustomerProfileSchema } from '../customers/schemas/customer-profile.schema.js';
 import { WeightRange, WeightRangeSchema } from '../catalog/schemas/weight-range.schema.js';
 import { TimeSlot, TimeSlotSchema } from '../catalog/schemas/time-slot.schema.js';
 import { EmployeeProfile, EmployeeProfileSchema } from '../employees/schemas/employee-profile.schema.js';
 import { EmployeeDocument, EmployeeDocumentSchema } from '../employees/schemas/employee-document.schema.js';
+import { User, UserSchema } from '../identity/schemas/user.schema.js';
+import { PaymentInstruction, PaymentInstructionSchema } from '../payment-authorization/payment-authorization.schema.js';
 import { CatalogModule } from '../catalog/catalog.module.js';
 import { RealtimeModule } from '../realtime/realtime.module.js';
 import { PickupsModule } from '../pickups/pickups.module.js';
@@ -35,6 +40,7 @@ import { forwardRef } from '@nestjs/common';
 
 @Module({
   imports: [
+    FinancialLedgerModule,
     forwardRef(() => PickupsModule),
     MongooseModule.forFeature([
       { name: Division.name, schema: DivisionSchema },
@@ -43,13 +49,17 @@ import { forwardRef } from '@nestjs/common';
       { name: Holiday.name, schema: HolidaySchema },
       { name: RouteRun.name, schema: RouteRunSchema },
       { name: AppSetting.name, schema: AppSettingSchema },
+      { name: AuditLog.name, schema: AuditLogSchema },
       { name: Pickup.name, schema: PickupSchema },
       { name: PickupEvent.name, schema: PickupEventSchema },
       { name: Address.name, schema: AddressSchema },
+      { name: CustomerProfile.name, schema: CustomerProfileSchema },
       { name: WeightRange.name, schema: WeightRangeSchema },
       { name: TimeSlot.name, schema: TimeSlotSchema },
       { name: EmployeeProfile.name, schema: EmployeeProfileSchema },
       { name: EmployeeDocument.name, schema: EmployeeDocumentSchema },
+      { name: User.name, schema: UserSchema },
+      { name: PaymentInstruction.name, schema: PaymentInstructionSchema },
     ]),
     CatalogModule,
     RealtimeModule,

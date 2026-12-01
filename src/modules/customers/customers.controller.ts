@@ -9,7 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CustomersService } from './customers.service.js';
-import { UpdateCustomerProfileDto, CreateAddressDto, SaveLocationDto } from './dto/customer.dto.js';
+import { UpdateCustomerProfileDto, CreateAddressDto, UpdateAddressDto, SaveLocationDto, SavePaymentPreferenceDto } from './dto/customer.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator.js';
@@ -35,6 +35,16 @@ export class CustomersController {
     return this.customersService.updateProfile(user.userId, dto);
   }
 
+  @Get('payment-preference')
+  async getPaymentPreference(@CurrentUser() user: CurrentUserPayload) {
+    return this.customersService.getPaymentPreference(user.userId);
+  }
+
+  @Put('payment-preference')
+  async savePaymentPreference(@CurrentUser() user: CurrentUserPayload, @Body() dto: SavePaymentPreferenceDto) {
+    return this.customersService.savePaymentPreference(user.userId, dto);
+  }
+
   /** Saves the customer's latest location (GPS + resolved address + optional house number). */
   @Put('location')
   async saveLocation(
@@ -55,6 +65,15 @@ export class CustomersController {
     @Body() dto: CreateAddressDto,
   ) {
     return this.customersService.addAddress(user.userId, dto);
+  }
+
+  @Put('addresses/:id')
+  async updateAddress(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') addressId: string,
+    @Body() dto: UpdateAddressDto,
+  ) {
+    return this.customersService.updateAddress(user.userId, addressId, dto);
   }
 
   /** Makes this the primary address, the one booking screens select first. */

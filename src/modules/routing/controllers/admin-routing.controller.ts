@@ -23,6 +23,7 @@ import { HolidayService } from '../services/holiday.service.js';
 import { RouteRunsService } from '../services/route-runs.service.js';
 import { AppSettingsService } from '../services/app-settings.service.js';
 import { OrderClassificationService } from '../services/order-classification.service.js';
+import { AvailabilityService } from '../services/availability.service.js';
 import { CatalogService } from '../../catalog/catalog.service.js';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -42,10 +43,21 @@ export class AdminRoutingController {
     private readonly routeRunsService: RouteRunsService,
     private readonly appSettingsService: AppSettingsService,
     private readonly classificationService: OrderClassificationService,
+    private readonly availabilityService: AvailabilityService,
     private readonly catalogService: CatalogService,
     @InjectModel(Pickup.name)
     private readonly pickupModel: Model<PickupDocument>,
   ) {}
+
+  @Get('employees/:id/availability')
+  async employeeAvailability(
+    @Param('id') employeeProfileId: string,
+    @Query('date') date: string,
+    @Query('excludePickupId') excludePickupId?: string,
+  ) {
+    if (!date) throw new BadRequestException('Date is required.');
+    return this.availabilityService.getEmployeeAvailability(employeeProfileId, date, excludePickupId);
+  }
 
   // --- Order Rules & Bulk Limit (Section 2 & 9) ---
   @Get('order-rules')
@@ -86,6 +98,16 @@ export class AdminRoutingController {
   }
 
   // --- Divisions CRUD (Section 5 & 9) ---
+  @Get('scheduling/working-days')
+  async getPickupWorkingDays() {
+    return { days: await this.appSettingsService.getWorkingDays() };
+  }
+
+  @Put('scheduling/working-days')
+  async updatePickupWorkingDays(@Body() body: { days?: unknown }) {
+    return { days: await this.appSettingsService.updateWorkingDays(body?.days) };
+  }
+
   @Get('divisions')
   async listDivisions() {
     return this.divisionService.findAll();
@@ -93,6 +115,7 @@ export class AdminRoutingController {
 
   @Post('divisions')
   async createDivision(
+    @CurrentUser() actor: { userId: string; staffRole?: string },
     @Body()
     body: {
       name: string;
@@ -105,12 +128,25 @@ export class AdminRoutingController {
     if (!body.name || !body.code) {
       throw new BadRequestException('Name and code are required for division');
     }
-    return this.divisionService.create(body);
+    return this.divisionService.create(body, actor);
   }
 
   @Put('divisions/:id')
-  async updateDivision(@Param('id') id: string, @Body() body: any) {
-    return this.divisionService.update(id, body);
+  async updateDivision(@Param('id') id: string, @Body() body: any, @CurrentUser() actor: { userId: string; staffRole?: string }) {
+    return this.divisionService.update(id, body, actor);
+  }
+
+  @Post('divisions/:id/operational-owner')
+  @StaffAccess({ write: [] })
+  async mapLegacyDivisionOperationalOwner(
+    @Param('id') id: string,
+    @Body() body: { canonicalDivisionId?: string; reason?: string },
+    @CurrentUser() actor: { userId: string; staffRole?: string },
+  ) {
+    return this.divisionService.mapLegacyOperationalOwner(id, {
+      canonicalDivisionId: String(body?.canonicalDivisionId || ''),
+      reason: String(body?.reason || ''),
+    }, actor);
   }
 
   @Delete('divisions/:id')
@@ -120,6 +156,7 @@ export class AdminRoutingController {
 
   // --- Vehicles CRUD (Section 5 & 9) ---
   @Get('vehicles')
+  @StaffAccess({ read: [StaffRole.ADMIN, ...ALL_STAFF] })
   async listVehicles() {
     return this.vehicleService.findAll();
   }
@@ -220,22 +257,110 @@ export class AdminRoutingController {
     return this.routeRunsService.patchRun(id, body);
   }
 
+  // --- Daily Dispatch Operations (Phase P3) ---
+  @Get('dispatch/daily-summary')
+  async getDailyDispatchSummary(@Query('date') date?: string) {
+    const targetDate = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return this.availabilityService.getDailyDispatchSummary(targetDate);
+  }
+
+  @Get('dispatch/workload')
+  async getEmployeeWorkloads(@Query('date') date?: string) {
+    const targetDate = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return this.availabilityService.getEmployeeWorkloads(targetDate);
+  }
+
+  @Get('dispatch/daily-pickups')
+  async getDailyPickups(
+    @Query('date') date?: string,
+    @Query('status') status?: string,
+    @Query('timeSlotId') timeSlotId?: string,
+    @Query('employeeId') employeeId?: string,
+    @Query('q') q?: string,
+    @Query('includeOverdue') includeOverdue?: string,
+  ) {
+    const targetDate = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return this.availabilityService.getDailyPickups({
+      date: targetDate,
+      status,
+      timeSlotId,
+      employeeId,
+      q: q?.trim(),
+      includeOverdue: includeOverdue === 'true',
+    });
+  }
+
+  // --- Route Planning & Fleet Dispatch (Phase P4) ---
+  @Get('dispatch/employee-route')
+  async getEmployeeDailyRoute(
+    @Query('employeeId') employeeId: string,
+    @Query('date') date?: string,
+  ) {
+    if (!employeeId) throw new BadRequestException('Employee ID is required.');
+    const targetDate = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return this.routeRunsService.getEmployeeDailyRoute(employeeId, targetDate);
+  }
+
+  @Post('dispatch/employee-route/sequence')
+  @StaffAccess({ write: [StaffRole.DISPATCHER] })
+  async updateEmployeeRouteSequence(
+    @Body() body: { employeeId: string; date: string; pickupIds: string[]; reason?: string },
+    @CurrentUser() admin: any,
+  ) {
+    if (!body?.employeeId || !body?.date || !Array.isArray(body?.pickupIds)) {
+      throw new BadRequestException('employeeId, date and pickupIds are required.');
+    }
+    return this.routeRunsService.updateEmployeeRouteSequence(
+      body.employeeId,
+      body.date,
+      body.pickupIds,
+      admin?.userId,
+      body.reason,
+    );
+  }
+
+  @Get('dispatch/fleet')
+  async getFleetSummary(@Query('date') date?: string) {
+    const targetDate = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return this.routeRunsService.getFleetSummary(targetDate);
+  }
+
   // --- Unassigned Queue (Section 4, 8 & 9) ---
   // Pending customer requests awaiting admin accept + manual employee assign.
   @Get('pickups/unassigned')
-  async getUnassignedQueue() {
+  async getUnassignedQueue(@Query('date') date?: string) {
+    const filter: any = {
+      status: { $in: [PickupStatus.REQUESTED, PickupStatus.SCHEDULED] },
+      $or: [
+        { unassigned: true },
+        { needsAdminReview: true },
+        { 'assignment.employeeProfileId': { $exists: false } },
+        // `null` also matches a missing field. Do not query '' here: the field is an
+        // ObjectId, so Mongoose throws a CastError and the whole queue request fails.
+        { 'assignment.employeeProfileId': null },
+      ],
+    };
+    if (date) {
+      filter.scheduledDate = date;
+    }
     return this.pickupModel
-      .find({
-        status: { $in: [PickupStatus.REQUESTED, PickupStatus.SCHEDULED] },
-        $or: [
-          { unassigned: true },
-          { needsAdminReview: true },
-          { 'assignment.employeeProfileId': { $exists: false } },
-          // `null` also matches a missing field. Do not query '' here: the field is an
-          // ObjectId, so Mongoose throws a CastError and the whole queue request fails.
-          { 'assignment.employeeProfileId': null },
-        ],
-      })
+      .find(filter)
+      .populate('categories')
+      .sort({ scheduledDate: 1, createdAt: -1 });
+  }
+
+  // --- Assigned Queue for Reassignment (Phase P2) ---
+  @Get('pickups/assigned')
+  async getAssignedQueue(@Query('date') date?: string) {
+    const filter: any = {
+      status: PickupStatus.ASSIGNED,
+      'assignment.employeeProfileId': { $exists: true, $ne: null },
+    };
+    if (date) {
+      filter.scheduledDate = date;
+    }
+    return this.pickupModel
+      .find(filter)
       .populate('categories')
       .sort({ scheduledDate: 1, createdAt: -1 });
   }

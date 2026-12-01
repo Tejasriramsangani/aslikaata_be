@@ -80,8 +80,10 @@ export function planNotifications(
         case 'SETTLED':
           toCustomer(
             NotificationType.PAYMENT_RECORDED,
-            'Payment recorded',
-            `Your payment for pickup ${code} is recorded. Open the app and tell the picker your completion code to finish.`,
+            payload.payoutStatus === 'PENDING_CONFIRMATION' ? 'Pickup value recorded' : 'Payment recorded',
+            payload.payoutStatus === 'PENDING_CONFIRMATION'
+              ? `The amount for pickup ${code} is recorded. Online payment is still pending confirmation. Review your pickup before sharing the completion code.`
+              : `Your payment for pickup ${code} is recorded. Open the app and tell the picker your completion code to finish.`,
           );
           break;
         case 'ON_THE_WAY': {

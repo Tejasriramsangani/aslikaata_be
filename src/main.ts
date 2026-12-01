@@ -1,11 +1,16 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module.js';
-import { assertPortAvailable, isAddressInUse, portInUseMessage } from './common/startup/port.js';
+import { assertPortAvailable, getListenHost, isAddressInUse, portInUseMessage } from './common/startup/port.js';
+import { corsOriginCallback } from './common/config/cors-origins.js';
 
 async function bootstrap() {
+  if (process.env.INTEGRATION_LIFECYCLE_TESTS) throw new Error('Integration lifecycle mode requires the separate test-only entry point');
   const logger = new Logger('Bootstrap');
   const port = Number(process.env.PORT ?? 4000);
+  // Browser E2E uses a dedicated local database and must never expose its API
+  // beyond loopback. Other startup modes keep the existing Nest default.
+  const host = getListenHost(process.env.E2E_BROWSER_TESTS === 'true', process.env.BIND_HOST);
   try {
     await assertPortAvailable(port);
   } catch (error) {
@@ -14,10 +19,10 @@ async function bootstrap() {
     process.exitCode = 1;
     return;
   }
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true, bodyParser: true });
 
   app.enableCors({
-    origin: true,
+    origin: corsOriginCallback,
     credentials: true,
   });
 
@@ -30,7 +35,8 @@ async function bootstrap() {
   );
 
   try {
-    await app.listen(port);
+    if (host) await app.listen(port, host);
+    else await app.listen(port);
   } catch (error) {
     // Another process may claim the port between the probe and listen().
     await app.close();

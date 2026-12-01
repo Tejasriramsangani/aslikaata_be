@@ -11,6 +11,8 @@ export enum VehicleStatus {
 
 @Schema({ collection: 'vehicles', timestamps: true })
 export class Vehicle {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Division', default: null, index: true })
+  divisionId?: string | null;
   @Prop({ required: true, unique: true, uppercase: true, trim: true, index: true })
   registrationNumber: string; // e.g. "AP 16 TE 4092"
 

@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { CustomerProfile, CustomerProfileDocument } from './schemas/customer-profile.schema.js';
 import { Address, AddressDocument } from './schemas/address.schema.js';
-import { UpdateCustomerProfileDto, CreateAddressDto, SaveLocationDto } from './dto/customer.dto.js';
+import { UpdateCustomerProfileDto, CreateAddressDto, UpdateAddressDto, SaveLocationDto, SavePaymentPreferenceDto } from './dto/customer.dto.js';
 
 /** A customer keeps up to this many saved addresses (Home, Work and one more). */
 export const MAX_SAVED_ADDRESSES = 3;
@@ -19,6 +19,24 @@ export class CustomersService {
 
   async getProfile(userId: string): Promise<CustomerProfileDocument | null> {
     return this.profileModel.findOne({ userId });
+  }
+
+  async getPaymentPreference(userId: string) {
+    const profile = await this.profileModel.findOne({ userId }).select('preferredPaymentMethod preferredUpiId').lean();
+    return { method: profile?.preferredPaymentMethod || 'CASH', upiId: profile?.preferredUpiId || null };
+  }
+
+  async savePaymentPreference(userId: string, dto: SavePaymentPreferenceDto) {
+    const upiId = dto.method === 'UPI' ? dto.upiId?.trim() || '' : '';
+    if (dto.method === 'UPI' && !/^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,64}$/.test(upiId)) {
+      throw new BadRequestException('Please enter a valid UPI ID (for example: name@upi).');
+    }
+    const profile = await this.profileModel.findOneAndUpdate(
+      { userId }, { $set: { preferredPaymentMethod: dto.method, preferredUpiId: upiId || null } },
+      { returnDocument: 'after', upsert: false, runValidators: true },
+    );
+    if (!profile) throw new NotFoundException('Customer profile not found');
+    return { method: profile.preferredPaymentMethod, upiId: profile.preferredUpiId || null };
   }
 
   async updateProfile(userId: string, dto: UpdateCustomerProfileDto): Promise<CustomerProfileDocument> {
@@ -122,6 +140,32 @@ export class CustomersService {
       isDefault: shouldBeDefault,
       landmark: dto.landmark || null,
     });
+  }
+
+  /** Update one owned record atomically. Never upsert, create, or alter primary metadata. */
+  async updateAddress(userId: string, addressId: string, dto: UpdateAddressDto): Promise<AddressDocument> {
+    if (!/^[a-f\d]{24}$/i.test(addressId)) throw new BadRequestException('Invalid address ID');
+    const point = dto.coordinates;
+    if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite) ||
+        Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90) {
+      throw new BadRequestException('Invalid address coordinates');
+    }
+    if (![dto.line1, dto.city, dto.state].every(value => typeof value === 'string' && value.trim())) {
+      throw new BadRequestException('Address, city and state are required');
+    }
+    const update = {
+      line1: dto.line1.trim(), line2: dto.line2?.trim() || '',
+      houseNumber: dto.houseNumber?.trim() || '', landmark: dto.landmark?.trim() || null,
+      city: dto.city.trim(), state: dto.state.trim(), pincode: dto.pincode,
+      label: dto.label || 'OTHER', labelName: dto.label === 'OTHER' ? dto.labelName?.trim() || '' : '',
+      location: { type: 'Point', coordinates: point },
+    };
+    const address = await this.addressModel.findOneAndUpdate(
+      { _id: addressId, userId }, { $set: update },
+      { returnDocument: 'after', runValidators: true, upsert: false },
+    );
+    if (!address) throw new NotFoundException('Address not found');
+    return address;
   }
 
   /** Makes one address the primary (default) one; the others stop being primary. */

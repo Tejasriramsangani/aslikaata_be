@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Delete,
+  Patch,
   Body,
   Param,
   UseGuards,
@@ -13,6 +14,8 @@ import { IdentityService } from './identity.service.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator.js';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import type { CurrentUserPayload } from '../../common/decorators/current-user.decorator.js';
 
 @Controller('api/v1/admin/users')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -39,6 +42,11 @@ export class AdminUsersController {
     },
   ) {
     return this.identityService.createAdminUser(dto);
+  }
+
+  @Patch(':id/product-analytics-access')
+  async setProductAnalyticsAccess(@Param('id') id: string, @Body() dto: { enabled: boolean; serviceLocationId?: string }, @CurrentUser() actor: CurrentUserPayload) {
+    return this.identityService.setProductAnalyticsAccess(id, dto?.enabled, dto?.serviceLocationId, actor.userId);
   }
 
   @Delete(':id')

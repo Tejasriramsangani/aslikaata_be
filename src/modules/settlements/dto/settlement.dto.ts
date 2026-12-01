@@ -1,6 +1,8 @@
 import {
   IsEnum,
   IsIn,
+  IsBoolean,
+  Equals,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -44,12 +46,18 @@ export class VerifyClosingOtpDto {
    * recorded together with it. Defaults to CASH.
    */
   @IsOptional()
-  @IsIn([SettlementType.CASH, SettlementType.UPI])
-  paymentType?: SettlementType.CASH | SettlementType.UPI;
+  @IsIn([SettlementType.CASH, SettlementType.UPI, SettlementType.DONATE, SettlementType.BANK_TRANSFER])
+  paymentType?: SettlementType.CASH | SettlementType.UPI | SettlementType.DONATE | SettlementType.BANK_TRANSFER;
 
   @IsOptional()
   @IsString()
   upiReference?: string;
+}
+
+export class IssueClosingCodeDto {
+  @IsBoolean()
+  @Equals(true, { message: 'Review and acknowledgement are required before requesting a completion code.' })
+  customerAcknowledged: boolean;
 }
 
 export class CreateDonationRecipientDto {
@@ -67,4 +75,40 @@ export class CreateDonationRecipientDto {
 
   @IsOptional()
   accountDetails?: Record<string, any>;
+}
+
+export class QuerySettlementsDto {
+  @IsOptional()
+  @IsString()
+  divisionId?: string;
+
+  @IsOptional()
+  @IsString()
+  dateFrom?: string;
+
+  @IsOptional()
+  @IsString()
+  dateTo?: string;
+
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @IsOptional()
+  @IsString()
+  payoutStatus?: string;
+
+  @IsOptional()
+  @IsString()
+  type?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  page?: number | string;
+
+  @IsOptional()
+  limit?: number | string;
 }

@@ -1,10 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 
 export type OutwardDispatchDocument = HydratedDocument<OutwardDispatch>;
 
 @Schema({ collection: 'operations_outward_dispatches', timestamps: true })
 export class OutwardDispatch {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Division', default: null, index: true })
+  divisionId?: string | null;
   @Prop({ required: true, unique: true, uppercase: true, trim: true })
   gatePassNumber: string;
 

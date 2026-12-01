@@ -176,7 +176,12 @@ describe('Logout', () => {
 });
 
 describe('Single .env validation', () => {
-  const good = { MONGODB_URI: 'mongodb://x', JWT_ACCESS_SECRET: 's', ENCRYPTION_MASTER_KEY: 'a'.repeat(64) };
+  const good = {
+    MONGODB_URI: 'mongodb://x',
+    JWT_ACCESS_SECRET: 's',
+    ENCRYPTION_MASTER_KEY: 'a'.repeat(64),
+    CORS_ALLOWED_ORIGINS: 'https://admin.example.test,https://customer.example.test,https://employee.example.test,https://localhost',
+  };
 
   it('accepts a complete configuration', () => {
     expect(validateEnv(good)).toBe(good);
@@ -188,5 +193,37 @@ describe('Single .env validation', () => {
 
   it('rejects an encryption key that is not 64 hex characters', () => {
     expect(() => validateEnv({ ...good, ENCRYPTION_MASTER_KEY: 'short' })).toThrow(/64 hex/);
+  });
+
+  it('requires exact HTTPS CORS origins in production and rejects wildcards', () => {
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: '' })).toThrow(/CORS_ALLOWED_ORIGINS/);
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: 'https://*.aslikaata.in' })).toThrow(/exact HTTPS origins/);
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: 'https://admin.aslikaata.in/path' })).toThrow(/exact HTTPS origins/);
+  });
+
+  it('fails closed when production OTP is configured to use the mock provider', () => {
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', SMS_PROVIDER: 'mock' })).toThrow(/SMS_PROVIDER=fast2sms/);
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', SMS_PROVIDER: 'FAST2SMS', FAST2SMS_API_KEY: 'configured' })).toThrow(/SMS_PROVIDER=fast2sms/);
+  });
+
+  it('requires production SMS credentials before the backend can claim OTP delivery', () => {
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', SMS_PROVIDER: 'fast2sms' })).toThrow(/FAST2SMS_API_KEY/);
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', SMS_PROVIDER: 'fast2sms', FAST2SMS_API_KEY: 'configured', FAST2SMS_CHANNEL: 'whatsapp' })).toThrow(/PHONE_NUMBER_ID/);
+    expect(() => validateEnv({ ...good, NODE_ENV: 'production', SMS_PROVIDER: 'fast2sms', FAST2SMS_API_KEY: 'configured', FAST2SMS_CHANNEL: 'whatsapp', FAST2SMS_WA_PHONE_NUMBER_ID: 'configured', FAST2SMS_WA_OTP_TEMPLATE_ID: 'configured', FAST2SMS_WA_SIGNUP_OTP_ENABLED: 'true' })).toThrow(/SIGNUP_OTP_TEMPLATE_ID/);
+  });
+
+  it('accepts complete production WhatsApp OTP configuration when signup OTP is enabled', () => {
+    const config = {
+      ...good, NODE_ENV: 'production', SMS_PROVIDER: 'fast2sms', FAST2SMS_CHANNEL: 'whatsapp',
+      FAST2SMS_WA_API_KEY: 'configured', FAST2SMS_WA_PHONE_NUMBER_ID: 'configured',
+      FAST2SMS_WA_OTP_TEMPLATE_ID: 'configured', FAST2SMS_WA_SIGNUP_OTP_ENABLED: 'true',
+      FAST2SMS_WA_SIGNUP_OTP_TEMPLATE_ID: 'configured',
+    };
+    expect(validateEnv(config)).toBe(config);
+  });
+
+  it('accepts complete production SMS delivery configuration', () => {
+    const config = { ...good, NODE_ENV: 'production', SMS_PROVIDER: 'fast2sms', FAST2SMS_API_KEY: 'configured', FAST2SMS_CHANNEL: 'sms' };
+    expect(validateEnv(config)).toBe(config);
   });
 });

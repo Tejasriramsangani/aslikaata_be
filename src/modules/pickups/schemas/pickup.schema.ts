@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { PickupStatus, SettlementPreference } from './pickup-status.enum.js';
 
 export type PickupDocument = HydratedDocument<Pickup>;
@@ -94,13 +95,38 @@ export class PickupAssignment {
   @Prop({ type: Date, required: true, default: () => new Date() })
   assignedAt: Date;
 
+  @Prop({ type: Date, default: null })
+  acceptedAt?: Date | null;
+
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   assignedBy: string;
 
   @Prop({ type: String, enum: ['AUTO', 'ADMIN', 'ROUTE'], default: 'ADMIN' })
   method?: string; // Addendum 1: AUTO (instant bulk), ADMIN (manual ops), ROUTE (weekly route run)
+
+  @Prop({ type: String, default: null, maxlength: 300 })
+  notes?: string | null;
 }
 export const PickupAssignmentSchema = SchemaFactory.createForClass(PickupAssignment);
+
+@Schema({ _id: false })
+export class ArrivalExceptionApproval {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'EmployeeProfile', required: true })
+  employeeProfileId: string;
+
+  @Prop({ type: Date, required: true })
+  assignedAt: Date;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
+  approvedBy: string;
+
+  @Prop({ type: Date, required: true })
+  approvedAt: Date;
+
+  @Prop({ type: String, required: true, maxlength: 500 })
+  reason: string;
+}
+export const ArrivalExceptionApprovalSchema = SchemaFactory.createForClass(ArrivalExceptionApproval);
 
 @Schema({ _id: false })
 export class OrderMeta {
@@ -145,7 +171,19 @@ export class PickupTimestamps {
   startedAt?: Date | null;
 
   @Prop({ type: Date, default: null })
+  weighingStartedAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
   measuredAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  handoverAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  reviewStartedAt?: Date | null;
+
+  @Prop({ type: String, default: null })
+  reviewStartedSummaryHash?: string | null;
 
   @Prop({ type: Date, default: null })
   confirmedAt?: Date | null;
@@ -171,7 +209,36 @@ export class PickupTimestamps {
 export const PickupTimestampsSchema = SchemaFactory.createForClass(PickupTimestamps);
 
 @Schema({ _id: false })
+export class PickupItemEvidence {
+  @Prop({ type: String, default: undefined })
+  evidenceId?: string;
+
+  @Prop({ type: String, default: undefined })
+  fileUrl?: string;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
+  uploadedBy: string;
+
+  @Prop({ type: Date, required: true, default: () => new Date() })
+  uploadedAt: Date;
+
+  @Prop({ type: String, enum: ['VERIFIED', 'FINALIZED'], default: undefined })
+  verificationStatus?: 'VERIFIED' | 'FINALIZED';
+
+  @Prop({ type: Date, default: undefined })
+  verifiedAt?: Date;
+
+  @Prop({ type: Date, default: undefined })
+  finalizedAt?: Date;
+}
+export const PickupItemEvidenceSchema = SchemaFactory.createForClass(PickupItemEvidence);
+
+@Schema({ _id: false })
 export class PickupItem {
+  /** Server-issued immutable identity for this purchase line; historical rows may not have one. */
+  @Prop({ type: String, default: undefined })
+  lineItemId?: string;
+
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true })
   productId: string;
 
@@ -181,14 +248,38 @@ export class PickupItem {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory', required: true })
   categoryId: string;
 
-  @Prop({ type: Number, required: true, min: 1 })
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapSubcategory', default: null })
+  subcategoryId?: string | null;
+
+  @Prop({ type: Number, required: true, default: 0, min: 0 })
   grossWeightGrams: number;
 
   @Prop({ type: Number, required: true, default: 0, min: 0 })
   wastageGrams: number;
 
-  @Prop({ type: Number, required: true, min: 1 })
+  @Prop({ type: Number, required: true, default: 0, min: 0 })
   netWeightGrams: number;
+
+  @Prop({ type: String, enum: ['FIXED_PER_KG', 'FIXED_PER_PIECE', 'RANGE_PER_PIECE'], default: 'FIXED_PER_KG' })
+  pricingModel?: string;
+
+  @Prop({ type: String, enum: ['KG', 'PIECE'], default: 'KG' })
+  unit?: 'KG' | 'PIECE';
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  pieceCount?: number;
+
+  @Prop({ type: Number, default: null, min: 1 })
+  appliedUnitRatePaise?: number | null;
+
+  @Prop({ type: String, default: null })
+  valuationReason?: string | null;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', default: null })
+  evaluatedBy?: string | null;
+
+  @Prop({ type: Date, default: null })
+  evaluatedAt?: Date | null;
 
   @Prop({ type: String, default: null })
   wastageReason?: string | null;
@@ -201,8 +292,38 @@ export class PickupItem {
 
   @Prop({ type: Number, required: true })
   amount: number; // in integer paise
+
+  /** Employee evidence is attached to its exact measured line; customer photos live on Pickup.photos. */
+  @Prop({ type: [PickupItemEvidenceSchema], default: [] })
+  purchaseEvidence: PickupItemEvidence[];
 }
 export const PickupItemSchema = SchemaFactory.createForClass(PickupItem);
+
+/** Server-owned pre-measurement purchase line. Its ID remains stable through edits/retries. */
+@Schema({ _id: false })
+export class PickupDraftPurchaseLine {
+  @Prop({ type: String, required: true, default: () => randomUUID() })
+  lineItemId: string;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true })
+  productId: string;
+
+  @Prop({ type: String, required: true })
+  createdByEmployeeUserId: string;
+
+  @Prop({ type: String, required: true })
+  idempotencyKey: string;
+
+  @Prop({ type: Boolean, required: true, default: false })
+  customerRequested: boolean;
+
+  @Prop({ type: Date, required: true, default: () => new Date() })
+  createdAt: Date;
+
+  @Prop({ type: Date, default: null })
+  removedAt?: Date | null;
+}
+export const PickupDraftPurchaseLineSchema = SchemaFactory.createForClass(PickupDraftPurchaseLine);
 
 @Schema({ _id: false })
 export class PickupTotals {
@@ -269,8 +390,19 @@ export class PickupPhoto {
 }
 export const PickupPhotoSchema = SchemaFactory.createForClass(PickupPhoto);
 
-@Schema({ collection: 'pickups', timestamps: true })
+// All pickup document saves participate in version-based compare-and-swap.
+// Direct update queries must also include and increment __v explicitly.
+@Schema({ collection: 'pickups', timestamps: true, optimisticConcurrency: true })
 export class Pickup {
+  /** Transactional write fence for final customer authorization issuance. */
+  @Prop({ type: Number, required: true, default: 0 })
+  authorizationWriteVersion: number;
+  @Prop({ type: Number, required: true, default: 0 })
+  assignmentRevision: number;
+  @Prop({ type: Number, required: true, default: 0 })
+  summaryVersion: number;
+  @Prop({ type: String, enum: ['SMALL', 'LARGE'], default: null })
+  pickupSize?: 'SMALL' | 'LARGE' | null;
   @Prop({ type: String, required: true, unique: true, index: true })
   pickupCode: string;
 
@@ -298,14 +430,56 @@ export class Pickup {
   @Prop({ type: [{ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory' }], default: [] })
   categories: string[];
 
+  /** Customer-declared indicative quick scrap types (independent of official 5-category catalogue). */
+  @Prop({ type: [String], default: [] })
+  selectedScrapTypes?: string[];
+
+  /** Immutable booking-time snapshots of customer-selected scrap types for historical protection. */
+  @Prop({
+    type: [
+      {
+        _id: false,
+        id: { type: String },
+        code: { type: String, required: true },
+        name: { type: String, required: true },
+        imageUrl: { type: String, default: null },
+        fallbackEmoji: { type: String, default: '♻️' },
+        mappedProductIds: { type: [String], default: [] },
+      },
+    ],
+    default: [],
+  })
+  selectedScrapTypeSnapshots?: Array<{
+    id?: string;
+    code: string;
+    name: string;
+    imageUrl?: string | null;
+    fallbackEmoji?: string;
+    mappedProductIds?: string[];
+  }>;
+
+  /** Customer-declared materials at booking time. Settlement still uses immutable measured-item snapshots. */
+  @Prop({ type: [{ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct' }], default: [] })
+  requestedProducts: string[];
+
   @Prop({ type: String, required: true, enum: SettlementPreference, default: SettlementPreference.CASH })
   settlementPreference: SettlementPreference;
+
+  /** Customer-selected destination for an employee-initiated manual UPI payment. */
+  @Prop({ type: String, default: null, trim: true, maxlength: 129 })
+  customerUpiId?: string | null;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'DonationRecipient', default: null })
+  donationRecipientId?: string | null;
 
   @Prop({ type: String, required: true, enum: PickupStatus, default: PickupStatus.REQUESTED, index: true })
   status: PickupStatus;
 
   @Prop({ type: PickupAssignmentSchema, default: null })
   assignment?: PickupAssignment | null;
+
+  @Prop({ type: ArrivalExceptionApprovalSchema, default: null })
+  arrivalExceptionApproval?: ArrivalExceptionApproval | null;
 
   @Prop({ type: PickupTimestampsSchema, default: () => ({ requestedAt: new Date() }) })
   timestamps: PickupTimestamps;
@@ -318,6 +492,10 @@ export class Pickup {
 
   @Prop({ type: [PickupItemSchema], default: [] })
   items: PickupItem[];
+
+  /** Draft lines are stored on the pickup so IDs survive app/backend restarts and retries. */
+  @Prop({ type: [PickupDraftPurchaseLineSchema], default: [] })
+  purchaseDraftLines: PickupDraftPurchaseLine[];
 
   @Prop({ type: PickupTotalsSchema, default: () => ({ grossWeightGrams: 0, wastageGrams: 0, netWeightGrams: 0, totalAmount: 0 }) })
   totals: PickupTotals;
@@ -345,6 +523,9 @@ export class Pickup {
 
   @Prop({ type: Boolean, default: false })
   needsAdminReview: boolean;
+
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export const PickupSchema = SchemaFactory.createForClass(Pickup);
@@ -355,4 +536,5 @@ PickupSchema.index({ 'addressSnapshot.pincode': 1 });
 PickupSchema.index({ 'timestamps.completedAt': 1 });
 PickupSchema.index({ 'orderMeta.orderType': 1, status: 1 });
 PickupSchema.index({ divisionId: 1, status: 1 });
+PickupSchema.index({ divisionId: 1, scheduledDate: 1, createdAt: -1 });
 PickupSchema.index({ unassigned: 1, createdAt: -1 });

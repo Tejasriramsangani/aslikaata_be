@@ -1,0 +1,244 @@
+import { BadRequestException } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
+import { Types } from 'mongoose';
+import { PickupsService } from '../src/modules/pickups/pickups.service';
+
+function createServiceHarness(scrapTypesService?: any) {
+  const createdDocs: any[] = [];
+  const addressId = new Types.ObjectId().toString();
+  const slotId = new Types.ObjectId().toString();
+  const weightRangeId = new Types.ObjectId().toString();
+  const customerId = new Types.ObjectId().toString();
+
+  const pickupModel: any = {
+    create: vi.fn(async (docs: any[]) => {
+      const saved = {
+        ...docs[0],
+        _id: new Types.ObjectId(),
+        save: vi.fn(),
+      };
+      createdDocs.push(saved);
+      return [saved];
+    }),
+    findOne: vi.fn(() => ({ session: () => null })),
+    exists: vi.fn(async () => null),
+    countDocuments: vi.fn(() => ({ session: () => 0 })),
+  };
+
+  const addressModel: any = {
+    findOne: vi.fn(() => ({
+      session: () => ({
+        _id: addressId,
+        customerId,
+        label: 'HOME',
+        line1: '123 Green Street',
+        city: 'Delhi',
+        state: 'Delhi',
+        pincode: '110001',
+        location: { type: 'Point', coordinates: [77.2, 28.6] },
+      }),
+    })),
+  };
+
+  const slotModel: any = {
+    findById: vi.fn(async () => ({
+      _id: slotId,
+      isActive: true,
+      startTime: '10:00',
+      endTime: '12:00',
+      displayLabel: '10:00 AM - 12:00 PM',
+    })),
+  };
+
+  const weightRangeModel: any = {
+    findById: vi.fn(async () => ({
+      _id: weightRangeId,
+      isActive: true,
+      name: 'XS',
+      displayLabel: '0 - 10 kg',
+      minGrams: 0,
+      maxGrams: 10000,
+    })),
+  };
+
+  const catalogService: any = {
+    listCategories: vi.fn(async () => []),
+    listProducts: vi.fn(async () => []),
+    getActiveRates: vi.fn(async () => []),
+  };
+
+  const sequenceService: any = {
+    generatePickupCode: vi.fn(async () => 'AK-TEST-001'),
+    nextPickupCode: vi.fn(async () => 'AK-TEST-001'),
+    generateNextCode: vi.fn(async () => 'AK-TEST-001'),
+    getNextSequence: vi.fn(async () => 1),
+  };
+
+  const classificationService: any = {
+    classify: vi.fn(async () => ({
+      orderType: 'WEEKLY',
+      pickupSize: 'SMALL',
+      customerMonthlyKg: 0,
+      customerMonthlyLimitKg: 50,
+    })),
+    classifyOrder: vi.fn(async () => ({
+      orderType: 'WEEKLY',
+      pickupSize: 'SMALL',
+      customerMonthlyKg: 0,
+      customerMonthlyLimitKg: 50,
+    })),
+  };
+
+  const divisionService: any = {
+    resolveDivisionForLocation: vi.fn(async () => null),
+    findDivisionForPoint: vi.fn(async () => null),
+  };
+
+  const settingsService: any = {
+    getSettings: vi.fn(async () => ({ maxPickupsPerSlot: 20, advanceBookingDays: 14 })),
+    getWorkingDays: vi.fn(async () => [1, 2, 3, 4, 5, 6, 7]),
+    getMaxAdvanceBookingDays: vi.fn(async () => 14),
+    getSlotCapacity: vi.fn(async () => 20),
+  };
+
+  const holidayService: any = {
+    isHoliday: vi.fn(async () => false),
+  };
+
+  const transactionRunner: any = {
+    runInTransaction: vi.fn(async (fn: any) => fn({})),
+  };
+
+  const pickupEventModel: any = {
+    create: vi.fn(async () => []),
+  };
+
+  const service = new PickupsService(
+    pickupModel,
+    { findOne: vi.fn(), create: vi.fn() } as any, // qrTokenModel
+    addressModel,
+    slotModel,
+    weightRangeModel,
+    { findOne: vi.fn() } as any, // employeeProfileModel
+    { findOne: vi.fn() } as any, // employeeDocModel
+    catalogService,
+    { assertCanTransition: vi.fn(), transition: vi.fn(async ({ pickup }: any) => pickup) } as any, // stateMachine
+    sequenceService,
+    undefined, // outboxService
+    undefined, // dailyStatsService
+    undefined, // classificationService
+    undefined, // bulkAutoAssignService
+    undefined, // routeRunsService
+    undefined, // divisionService
+    undefined, // customerProfileModel
+    undefined, // userModel
+    settingsService,
+    holidayService,
+    transactionRunner,
+    pickupEventModel,
+    undefined, // dispatchPermission
+    undefined, // vehicleModel
+    undefined, // financialPosting
+    undefined, // fundAuthorization
+    undefined, // paymentInstructionModel
+    undefined, // physicalCash
+    undefined, // scrapPhotoEvidence
+    undefined, // otpChallengeModel
+    undefined, // donationRecipientModel
+    undefined, // settlementModel
+    scrapTypesService,
+  );
+
+  return {
+    service,
+    createdDocs,
+    baseDto: {
+      addressId,
+      pickupSize: 'SMALL',
+      scheduledDate: '2026-12-05',
+      timeSlotId: slotId,
+      estimatedWeightRangeId: weightRangeId,
+      settlementPreference: 'CASH',
+    } as any,
+    customerId,
+  };
+}
+
+describe('Independent Quick Scrap-Type Booking Validation', () => {
+  it('accepts a single quick scrap type without official categoryIds or productIds', async () => {
+    const { service, createdDocs, baseDto, customerId } = createServiceHarness();
+    await service.requestPickup(customerId, { ...baseDto, selectedScrapTypes: ['paper_cardboard_plastic'] });
+    expect(createdDocs).toHaveLength(1);
+    expect(createdDocs[0].selectedScrapTypes).toEqual(['paper_cardboard_plastic']);
+    expect(createdDocs[0].categories).toEqual([]);
+    expect(createdDocs[0].requestedProducts).toEqual([]);
+  });
+
+  it('accepts multiple quick scrap types without official categoryIds or productIds', async () => {
+    const { service, createdDocs, baseDto, customerId } = createServiceHarness();
+    await service.requestPickup(customerId, {
+      ...baseDto,
+      selectedScrapTypes: ['paper_cardboard_plastic', 'iron', 'ac'],
+    });
+    expect(createdDocs).toHaveLength(1);
+    expect(createdDocs[0].selectedScrapTypes).toEqual(['paper_cardboard_plastic', 'iron', 'ac']);
+  });
+
+  it('accepts mixed-case codes through the active resolver and persists canonical codes with immutable mappings', async () => {
+    const scrapTypesService = {
+      resolveActiveByCodes: vi.fn(async () => [
+        { id: 'existing-id-1', code: 'PAPER_BOOKS_CARDBOARD', name: 'Paper / Books / Cardboard', resolvedProductIds: ['existing-product-1'] },
+        { id: 'existing-id-2', code: 'PLASTIC_GLASS', name: 'Plastic / Glass', resolvedProductIds: ['existing-product-2'] },
+      ]),
+    };
+    const { service, createdDocs, baseDto, customerId } = createServiceHarness(scrapTypesService);
+    await service.requestPickup(customerId, {
+      ...baseDto,
+      selectedScrapTypes: ['paper_books_cardboard', 'PLASTIC_GLASS'],
+    });
+    expect(scrapTypesService.resolveActiveByCodes).toHaveBeenCalledWith(['paper_books_cardboard', 'PLASTIC_GLASS']);
+    expect(createdDocs[0].selectedScrapTypes).toEqual(['PAPER_BOOKS_CARDBOARD', 'PLASTIC_GLASS']);
+    expect(createdDocs[0].selectedScrapTypeSnapshots).toMatchObject([
+      { id: 'existing-id-1', code: 'PAPER_BOOKS_CARDBOARD', name: 'Paper / Books / Cardboard', mappedProductIds: ['existing-product-1'] },
+      { id: 'existing-id-2', code: 'PLASTIC_GLASS', name: 'Plastic / Glass', mappedProductIds: ['existing-product-2'] },
+    ]);
+  });
+
+  it('rejects case-insensitive duplicate selections', async () => {
+    const { service, baseDto, customerId } = createServiceHarness();
+    await expect(service.requestPickup(customerId, {
+      ...baseDto,
+      selectedScrapTypes: ['IRON_HEAVY_IRON', 'iron_heavy_iron'],
+    })).rejects.toThrow('Duplicate scrap types are not allowed.');
+  });
+
+  it('rejects archived selections returned as unavailable by the active resolver', async () => {
+    const scrapTypesService = { resolveActiveByCodes: vi.fn(async () => []) };
+    const { service, baseDto, customerId } = createServiceHarness(scrapTypesService);
+    await expect(service.requestPickup(customerId, {
+      ...baseDto,
+      selectedScrapTypes: ['COPPER_BRASS_ALUMINIUM'],
+    })).rejects.toThrow('One or more selected scrap types are unavailable. Please refresh and try again.');
+  });
+
+  it('rejects unknown scrap type identifiers', async () => {
+    const { service, baseDto, customerId } = createServiceHarness();
+    await expect(
+      service.requestPickup(customerId, { ...baseDto, selectedScrapTypes: ['not_a_valid_scrap_type'] }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects duplicate scrap type identifiers', async () => {
+    const { service, baseDto, customerId } = createServiceHarness();
+    await expect(
+      service.requestPickup(customerId, { ...baseDto, selectedScrapTypes: ['iron', 'iron'] }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects booking when neither selectedScrapTypes nor categoryIds are provided', async () => {
+    const { service, baseDto, customerId } = createServiceHarness();
+    await expect(service.requestPickup(customerId, { ...baseDto })).rejects.toThrow(
+      'Please select at least one scrap type.',
+    );
+  });
+});

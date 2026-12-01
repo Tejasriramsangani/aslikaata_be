@@ -6,6 +6,7 @@ import { UserRole } from '../src/common/decorators/roles.decorator.js';
 import { ForbiddenException, BadRequestException } from '@nestjs/common';
 import { PickupStatus } from '../src/modules/pickups/schemas/pickup-status.enum.js';
 import { SettlementType } from '../src/modules/settlements/schemas/settlement.schema.js';
+import { StaffRole } from '../src/common/decorators/staff-access.decorator.js';
 
 describe('Phase 7.3: Security Audit & Hardening Verification', () => {
   describe('7.3.1 Zero Client Trust - Amount Injection Prevention', () => {
@@ -94,6 +95,9 @@ describe('Phase 7.3: Security Audit & Hardening Verification', () => {
       const result = await pickupsService.getPickupById('64b0f0f0f0f0f0f0f0f0f102', {
         userId: 'admin-1',
         roles: [UserRole.ADMIN],
+        // Production JWT validation resolves staffRole from AdminCredential on every request.
+        // A bare ADMIN role without a current credential is intentionally denied.
+        staffRole: StaffRole.SUPER_ADMIN,
       });
 
       expect(result).toBe(mockPickup);

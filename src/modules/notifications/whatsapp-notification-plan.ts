@@ -34,7 +34,7 @@ export function whatsappVariables(key: CustomerWhatsappKey, pickup: any, name: s
       return pickup.status === 'CANCELLED' ? base : null;
     case 'PICKUP_COMPLETED_PAYMENT': {
       const weight = pickup.totals?.netWeightGrams, amount = settlement?.amount;
-      if (pickup.status !== 'COMPLETED' || settlement?.status !== 'COMPLETED' ||
+      if (pickup.status !== 'COMPLETED' || settlement?.status !== 'COMPLETED' || settlement?.payoutStatus !== 'CONFIRMED' ||
           !['CASH', 'UPI'].includes(settlement.type) || !Number.isFinite(weight) || weight <= 0 ||
           !Number.isSafeInteger(amount) || amount < 0 || amount !== pickup.totals?.totalAmount) return null;
       // The approved template already prints the units: "Scrap Weight: {{3}} kg" and "Amount Paid: Rs. {{4}}".

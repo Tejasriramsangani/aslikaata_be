@@ -33,6 +33,9 @@ import type { ISmsService } from './sms/sms.interface.js';
 import { CryptoUtil } from '../../common/utils/crypto.util.js';
 import { UserRole } from '../../common/decorators/roles.decorator.js';
 import { isStaffRole } from '../../common/decorators/staff-access.decorator.js';
+import { Division, DivisionDocument } from '../routing/schemas/division.schema.js';
+import { AuditLog, AuditLogDocument } from '../../common/audit/audit-log.schema.js';
+import { TransactionRunner } from '../../common/database/transaction-runner.js';
 
 @Injectable()
 export class IdentityService implements OnModuleInit {
@@ -47,9 +50,52 @@ export class IdentityService implements OnModuleInit {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     @InjectModel(EmployeeProfile.name) private readonly employeeProfileModel: Model<EmployeeProfileDocument>,
+    @InjectModel(Division.name) private readonly divisionModel: Model<DivisionDocument>,
+    @InjectModel(AuditLog.name) private readonly auditLogModel: Model<AuditLogDocument>,
+    private readonly transactionRunner: TransactionRunner,
   ) {}
 
+  async setProductAnalyticsAccess(id: string, enabled: boolean, serviceLocationId: string | undefined, actorUserId: string) {
+    if (!isValidObjectId(id) || typeof enabled !== 'boolean') throw new BadRequestException('Invalid analytics access request.');
+    return this.transactionRunner.runInTransaction(async (session) => {
+      const credential = await this.adminModel.findById(id).session(session);
+      if (!credential) throw new NotFoundException('Staff account not found.');
+      if (!['ADMIN', 'ACCOUNTANT'].includes(credential.role)) throw new BadRequestException('This staff role cannot receive product analytics access.');
+      if (enabled) {
+        const locationId = serviceLocationId || credential.divisionId?.toString();
+        if (!locationId || !isValidObjectId(locationId) || !await this.divisionModel.exists({ _id: locationId, isActive: true }).session(session)) {
+          throw new BadRequestException('An active Service Location is required.');
+        }
+        if (serviceLocationId && credential.divisionId && String(credential.divisionId) !== serviceLocationId) {
+          throw new BadRequestException('Revoke the current grant before changing its Service Location.');
+        }
+        credential.divisionId = locationId;
+      } else if (serviceLocationId !== undefined) {
+        throw new BadRequestException('A Service Location cannot be changed when revoking access.');
+      }
+      const before = { productAnalyticsRead: credential.productAnalyticsRead === true, serviceLocationId: credential.divisionId?.toString() ?? null };
+      credential.productAnalyticsRead = enabled;
+      await credential.save({ session });
+      const after = { productAnalyticsRead: enabled, serviceLocationId: credential.divisionId?.toString() ?? null };
+      await this.auditLogModel.create([{
+        actorId: actorUserId,
+        actorRole: 'SUPER_ADMIN',
+        action: enabled ? 'PRODUCT_ANALYTICS_ACCESS_GRANTED' : 'PRODUCT_ANALYTICS_ACCESS_REVOKED',
+        resource: 'admincredentials',
+        resourceId: credential._id.toString(),
+        metadata: { targetUserId: String(credential.userId), targetRole: credential.role, before, after },
+      }], { session, ordered: true });
+      return { id: credential._id.toString(), role: credential.role, serviceLocationId: after.serviceLocationId, productAnalyticsRead: enabled };
+    });
+  }
+
   async onModuleInit() {
+    // Controlled staging runs must not create or update any account during startup.
+    // This includes first-admin bootstrap as well as opt-in demo fixtures.
+    if (process.env.SKIP_STARTUP_SEEDING === 'true') {
+      this.logger.log('Identity startup seeding skipped by SKIP_STARTUP_SEEDING.');
+      return;
+    }
     try {
       // No built-in admin passwords. Staff accounts live in the database and are created with
       // `npm run seed:admins` (or from the Users screen). For a brand-new, empty environment
@@ -381,6 +427,7 @@ export class IdentityService implements OnModuleInit {
       role?: string;
       mobile?: string;
       assignedDivision?: string;
+      productAnalyticsRead?: boolean;
     };
   }> {
     const admin = await this.adminModel.findOne({ email: dto.email.toLowerCase() });
@@ -407,8 +454,16 @@ export class IdentityService implements OnModuleInit {
     await admin.save();
 
     const user = await this.userModel.findById(admin.userId);
-    if (!user || !user.roles.includes(UserRole.ADMIN)) {
-      throw new ForbiddenException('User is not authorized as an Admin');
+    if (!user || user.status !== UserStatus.ACTIVE || !user.roles.includes(UserRole.ADMIN)) {
+      await this.auditLogModel.create({
+        actorId: admin.userId ? String(admin.userId) : null,
+        actorRole: admin.role || 'ADMIN',
+        action: 'ADMIN_LOGIN_BLOCKED_INACTIVE',
+        resource: 'admincredentials',
+        resourceId: String(admin._id),
+        metadata: { status: user?.status ?? 'MISSING' },
+      });
+      throw new ForbiddenException('Administrator account is disabled or unauthorized.');
     }
 
     const tokens = await this.createSession(user);
@@ -423,6 +478,7 @@ export class IdentityService implements OnModuleInit {
         mobile: user.mobile,
         role: admin.role || 'SUPER_ADMIN',
         assignedDivision: admin.assignedDivision || 'All Andhra Divisions',
+        productAnalyticsRead: admin.productAnalyticsRead === true,
         roles: user.roles,
       },
     };
@@ -444,6 +500,8 @@ export class IdentityService implements OnModuleInit {
         mobile: u ? u.mobile : '',
         role: cred.role || 'SUPER_ADMIN',
         assignedDivision: cred.assignedDivision || 'All Andhra Divisions',
+        serviceLocationId: cred.divisionId?.toString() ?? null,
+        productAnalyticsRead: cred.productAnalyticsRead === true,
         status: u ? u.status : 'ACTIVE',
         lastLoginAt: u ? u.lastLoginAt : null,
         createdAt: (cred as any).createdAt,
@@ -526,7 +584,66 @@ export class IdentityService implements OnModuleInit {
     }
 
     await this.adminModel.deleteOne({ _id: id });
+    if (cred.userId) {
+      await this.sessionModel.updateMany(
+        { userId: String(cred.userId), revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+      );
+      await this.auditLogModel.create({
+        actorRole: 'SUPER_ADMIN',
+        action: 'ADMIN_USER_DEACTIVATED_AND_SESSIONS_REVOKED',
+        resource: 'admincredentials',
+        resourceId: id,
+        metadata: { targetUserId: String(cred.userId), role: cred.role },
+      });
+    }
     return { success: true, message: 'User removed successfully' };
+  }
+
+  /** Step-up password verification for sensitive administrative financial actions. */
+  async reauthenticateAdmin(
+    actor: { userId: string; sessionId?: string; staffRole?: string },
+    password: string,
+  ): Promise<{ reauthenticatedAt: string }> {
+    if (!actor.sessionId || !isValidObjectId(actor.sessionId)) {
+      throw new UnauthorizedException('Active session is required for step-up authentication.');
+    }
+    if (!password || typeof password !== 'string') {
+      throw new BadRequestException('Current administrator password is required.');
+    }
+    const admin = await this.adminModel.findOne({ userId: actor.userId }).exec();
+    const user = await this.userModel.findById(actor.userId).lean().exec();
+    if (!admin || !user || user.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('Administrator account is inactive.');
+    }
+    const valid = await bcrypt.compare(password, admin.passwordHash);
+    if (!valid) {
+      await this.auditLogModel.create({
+        actorId: actor.userId,
+        actorRole: actor.staffRole || admin.role,
+        action: 'SENSITIVE_REAUTH_FAILED',
+        resource: 'sessions',
+        resourceId: actor.sessionId,
+      });
+      throw new UnauthorizedException('Step-up authentication failed.');
+    }
+    const now = new Date();
+    const updated = await this.sessionModel.findOneAndUpdate(
+      { _id: actor.sessionId, userId: actor.userId, revokedAt: null, expiresAt: { $gt: now } },
+      { $set: { reauthenticatedAt: now } },
+      { new: true },
+    ).exec();
+    if (!updated) {
+      throw new UnauthorizedException('Session is no longer active.');
+    }
+    await this.auditLogModel.create({
+      actorId: actor.userId,
+      actorRole: actor.staffRole || admin.role,
+      action: 'SENSITIVE_REAUTH_SUCCEEDED',
+      resource: 'sessions',
+      resourceId: actor.sessionId,
+    });
+    return { reauthenticatedAt: now.toISOString() };
   }
 
   /**
@@ -583,9 +700,14 @@ export class IdentityService implements OnModuleInit {
       ...(staffRole ? { staffRole } : {}),
     };
 
+    const issuer = this.configService.get<string>('JWT_ISSUER')?.trim();
+    const audience = this.configService.get<string>('JWT_AUDIENCE')?.trim();
     const accessToken = this.jwtService.sign(payload, {
       secret: this.configService.get<string>('JWT_ACCESS_SECRET'),
       expiresIn: (this.configService.get<string>('JWT_ACCESS_EXPIRES_IN', '15m')) as any,
+      algorithm: 'HS256',
+      ...(issuer ? { issuer } : {}),
+      ...(audience ? { audience } : {}),
     });
 
     return { accessToken, refreshToken: rawRefreshToken };

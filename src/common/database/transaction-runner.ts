@@ -1,23 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import type { Connection, ClientSession } from 'mongoose';
 
 /**
  * TransactionRunner wraps business-critical multi-document operations in a
  * MongoDB ACID transaction when the deployment supports it (replica set /
- * mongos / Atlas). On standalone MongoDB instances (typical local dev) it
- * gracefully falls back to running the work without a session, so the app
- * keeps working without needing to configure a local replica set.
+ * mongos / Atlas). Critical operations fail closed when transactions are unavailable.
  *
- * Production behaviour is unchanged – Atlas and any replica-set URI will
- * always execute inside a real transaction.
+ * Unsupported or unrecognized topologies are rejected rather than falling
+ * back to nontransactional writes.
  */
 @Injectable()
 export class TransactionRunner {
   private readonly logger = new Logger(TransactionRunner.name);
-
-  /** Cached result of the replica-set capability probe. null = not yet checked. */
-  private supportsTransactions: boolean | null = null;
 
   constructor(@InjectConnection() private readonly connection: Connection) {}
 
@@ -26,10 +21,6 @@ export class TransactionRunner {
    * transactions (i.e. is a replica set member or mongos).
    */
   private async checkTransactionSupport(): Promise<boolean> {
-    if (this.supportsTransactions !== null) {
-      return this.supportsTransactions;
-    }
-
     try {
       // The driver exposes the topology type on the underlying client.
       const topology = (this.connection as any).client?.topology;
@@ -43,44 +34,39 @@ export class TransactionRunner {
         topologyType === 'ReplicaSetNoPrimary' ||
         topologyType === 'Sharded';
 
-      this.supportsTransactions = isSupported;
-
       if (!isSupported) {
         this.logger.warn(
-          `[DEV] MongoDB topology is "${topologyType}" — transactions are not supported on a standalone instance. ` +
-            'Operations will run WITHOUT a transaction session. Data integrity is best-effort in this dev environment. ' +
-            'For production, use MongoDB Atlas or a local replica set.',
+          `MongoDB topology is "${topologyType}"; critical transactions are unavailable.`,
         );
       }
 
       return isSupported;
     } catch {
       // Cannot determine topology — assume no support to stay safe.
-      this.supportsTransactions = false;
       return false;
     }
   }
 
   /**
-   * Executes an async callback inside a MongoDB transaction session when the
-   * deployment supports it, or runs it directly (no session) as a graceful
-   * dev fallback.
-   *
-   * The callback receives a `ClientSession | null`. Callers should pass the
-   * session to Mongoose operations only when it is not null (Mongoose ignores
-   * a `null` session option cleanly).
+   * Executes an async callback inside a MongoDB transaction session. The
+   * callback is invoked only after transaction support and session creation
+   * succeed, so a real session is always available to share across writes.
    */
   async runInTransaction<T>(
-    work: (session: ClientSession | null) => Promise<T>,
+    work: (session: ClientSession) => Promise<T>,
   ): Promise<T> {
     const canUseTransaction = await this.checkTransactionSupport();
 
     if (!canUseTransaction) {
-      // Fallback: run directly without a session.
-      return work(null);
+      throw new ServiceUnavailableException('This operation requires a transaction-capable database. Please try again later.');
     }
 
-    const session = await this.connection.startSession();
+    let session: ClientSession;
+    try {
+      session = await this.connection.startSession();
+    } catch {
+      throw new ServiceUnavailableException('Unable to start a database transaction. Please try again later.');
+    }
     try {
       let result: T;
       await session.withTransaction(async () => {

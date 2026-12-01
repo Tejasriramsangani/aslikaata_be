@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, ConflictException, OnModuleInit, Logger 
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Vehicle, VehicleDocument } from '../schemas/vehicle.schema.js';
+import { Division, DivisionDocument } from '../schemas/division.schema.js';
 
 @Injectable()
 export class VehicleService implements OnModuleInit {
@@ -10,9 +11,12 @@ export class VehicleService implements OnModuleInit {
   constructor(
     @InjectModel(Vehicle.name)
     private readonly vehicleModel: Model<VehicleDocument>,
+    @InjectModel(Division.name)
+    private readonly divisionModel: Model<DivisionDocument>,
   ) {}
 
   async onModuleInit() {
+    if (process.env.SKIP_STARTUP_SEEDING === 'true' || process.env.SEED_DEMO_DATA !== 'true') return;
     const count = await this.vehicleModel.countDocuments();
     if (count === 0) {
       this.logger.log('Seeding initial operational fleet into MongoDB...');
@@ -118,6 +122,7 @@ export class VehicleService implements OnModuleInit {
     maxStops: number;
     status?: any;
     defaultEmployeeId?: string;
+    divisionId?: string;
   }): Promise<VehicleDocument> {
     const reg = data.registrationNumber.toUpperCase().trim();
     const existing = await this.vehicleModel.findOne({ registrationNumber: reg });
@@ -125,8 +130,15 @@ export class VehicleService implements OnModuleInit {
       throw new ConflictException(`Vehicle with registration ${reg} already exists`);
     }
 
+    const division = data.divisionId
+      ? await this.divisionModel.findOne({ _id: data.divisionId, isActive: true })
+      : (await this.divisionModel.findOne({ isActive: true, isDefault: true })) ?? (await this.divisionModel.findOne({ isActive: true }).sort({ name: 1 }));
+    if (!division) throw new NotFoundException('No active Service Location is available for this vehicle.');
+
     return this.vehicleModel.create({
       ...data,
+      divisionId: String(division._id),
+      assignedDivision: division.name,
       registrationNumber: reg,
     });
   }
@@ -146,6 +158,11 @@ export class VehicleService implements OnModuleInit {
   async update(id: string, data: Partial<Vehicle>): Promise<VehicleDocument> {
     if (data.registrationNumber) {
       data.registrationNumber = data.registrationNumber.toUpperCase().trim();
+    }
+    if (data.divisionId) {
+      const division = await this.divisionModel.findOne({ _id: data.divisionId, isActive: true });
+      if (!division) throw new NotFoundException('The selected Service Location is not active.');
+      data.assignedDivision = division.name;
     }
     const vehicle = await this.vehicleModel.findByIdAndUpdate(id, data, { returnDocument: 'after' });
     if (!vehicle) {

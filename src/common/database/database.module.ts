@@ -10,9 +10,16 @@ import { SequenceService } from './sequence.service.js';
   imports: [
     MongooseModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
-        uri: configService.getOrThrow<string>('MONGODB_URI'),
-      }),
+      useFactory: async (configService: ConfigService) => {
+        const skipStartupSeeding = process.env.SKIP_STARTUP_SEEDING === 'true';
+        return {
+          uri: configService.getOrThrow<string>('MONGODB_URI'),
+          // Staging verification can start the API without Mongoose creating collections/indexes.
+          // Normal development/production behavior is unchanged unless explicitly opted out.
+          autoIndex: !skipStartupSeeding,
+          autoCreate: !skipStartupSeeding,
+        };
+      },
       inject: [ConfigService],
     }),
     MongooseModule.forFeature([{ name: Counter.name, schema: CounterSchema }]),

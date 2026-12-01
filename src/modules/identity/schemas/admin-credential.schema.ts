@@ -5,6 +5,8 @@ export type AdminCredentialDocument = HydratedDocument<AdminCredential>;
 
 @Schema({ collection: 'admincredentials', timestamps: true })
 export class AdminCredential {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Division', default: null, index: true })
+  divisionId?: string | null;
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   userId: string;
 
@@ -19,6 +21,9 @@ export class AdminCredential {
 
   @Prop({ type: String, default: 'SUPER_ADMIN' })
   role: string;
+
+  @Prop({ type: Boolean, default: false })
+  productAnalyticsRead: boolean;
 
   @Prop({ type: String, default: 'All Andhra Divisions' })
   assignedDivision: string;

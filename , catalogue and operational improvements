@@ -1,0 +1,116 @@
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.module.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/common/startup/port.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/customers/customers.controller.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/customers/customers.service.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/customers/dto/customer.dto.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/employees/employees.service.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/identity/schemas/admin-credential.schema.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/operations/schemas/outward-dispatch.schema.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/operations/schemas/yard-reconciliation.schema.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/operations/schemas/yard-stock.schema.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/pickups/pickups.service.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/modules/routing/schemas/vehicle.schema.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'test/startup-port.spec.ts', LF will be replaced by CRLF the next time Git touches it
+ .env.example                                       |   81 [32m++[m
+ .gitignore                                         |    6 [32m+[m
+ package-lock.json                                  |  577 [32m+++++++[m[31m-[m
+ package.json                                       |   16 [32m+[m[31m-[m
+ src/app.controller.ts                              |    1 [32m+[m
+ src/app.module.ts                                  |   67 [32m+[m[31m-[m
+ src/common/config/validate-env.ts                  |   61 [32m+[m
+ src/common/database/database.module.ts             |   13 [32m+[m[31m-[m
+ src/common/database/transaction-runner.ts          |   46 [32m+[m[31m-[m
+ src/common/decorators/current-user.decorator.ts    |    4 [32m+[m
+ src/common/decorators/staff-access.decorator.ts    |    1 [32m+[m
+ src/common/filters/global-exception.filter.ts      |    9 [32m+[m[31m-[m
+ src/common/startup/port.ts                         |    6 [32m+[m
+ src/common/utils/capacity.util.ts                  |    5 [32m+[m[31m-[m
+ src/common/utils/cloudinary.util.ts                |  391 [32m++++[m[31m-[m
+ src/main.ts                                        |   14 [32m+[m[31m-[m
+ src/modules/analytics/analytics.module.ts          |    5 [32m+[m[31m-[m
+ src/modules/catalog/catalog.controller.ts          |  127 [32m+[m[31m-[m
+ src/modules/catalog/catalog.module.ts              |   22 [32m+[m[31m-[m
+ src/modules/catalog/catalog.service.ts             | 1099 [32m+++++++++++[m[31m---[m
+ src/modules/catalog/dto/catalog.dto.ts             |  119 [32m+[m[31m-[m
+ .../catalog/schemas/scrap-category.schema.ts       |   10 [32m+[m
+ .../catalog/schemas/scrap-product.schema.ts        |   14 [32m+[m
+ src/modules/catalog/schemas/scrap-rate.schema.ts   |   76 [32m+[m[31m-[m
+ src/modules/customers/customers.controller.ts      |   21 [32m+[m[31m-[m
+ src/modules/customers/customers.module.ts          |   18 [32m+[m[31m-[m
+ src/modules/customers/customers.service.ts         |   46 [32m+[m[31m-[m
+ src/modules/customers/dto/customer.dto.ts          |   25 [32m+[m[31m-[m
+ .../customers/schemas/customer-profile.schema.ts   |    6 [32m+[m
+ src/modules/employees/dto/employee.dto.ts          |   15 [32m+[m
+ src/modules/employees/employees.controller.ts      |   92 [32m+[m[31m-[m
+ src/modules/employees/employees.module.ts          |    9 [32m+[m[31m-[m
+ src/modules/employees/employees.service.ts         |  662 [32m++++++++[m[31m-[m
+ .../employees/schemas/employee-profile.schema.ts   |   24 [32m+[m
+ src/modules/identity/admin-users.controller.ts     |    8 [32m+[m
+ src/modules/identity/identity.controller.ts        |   10 [32m+[m
+ src/modules/identity/identity.module.ts            |    6 [32m+[m
+ src/modules/identity/identity.service.ts           |  126 [32m+[m[31m-[m
+ .../identity/schemas/admin-credential.schema.ts    |    5 [32m+[m
+ .../identity/schemas/otp-challenge.schema.ts       |   16 [32m+[m[31m-[m
+ src/modules/identity/schemas/session.schema.ts     |    5 [32m+[m
+ src/modules/identity/sms/fast2sms.service.ts       |   29 [32m+[m[31m-[m
+ src/modules/identity/sms/sms.interface.ts          |   11 [32m+[m[31m-[m
+ src/modules/identity/strategies/jwt.strategy.ts    |   37 [32m+[m[31m-[m
+ src/modules/invoices/schemas/invoice.schema.ts     |   15 [32m+[m
+ src/modules/market-rates/market-rates.service.ts   |   69 [32m+[m[31m-[m
+ .../notifications/notification-templates.ts        |    6 [32m+[m[31m-[m
+ src/modules/notifications/notifications.module.ts  |   40 [32m+[m[31m-[m
+ src/modules/notifications/notifications.service.ts |    2 [32m+[m[31m-[m
+ .../notifications/whatsapp-notification-plan.ts    |    2 [32m+[m[31m-[m
+ .../whatsapp-notifications.service.ts              |    4 [32m+[m[31m-[m
+ src/modules/operations/operations.controller.ts    |  477 [32m+++++[m[31m-[m
+ src/modules/operations/operations.module.ts        |   70 [32m+[m[31m-[m
+ src/modules/operations/operations.service.ts       |  679 [32m++++++++[m[31m-[m
+ .../operations/schemas/inward-voucher.schema.ts    |   43 [32m+[m[31m-[m
+ .../operations/schemas/outward-dispatch.schema.ts  |    4 [32m+[m[31m-[m
+ .../schemas/yard-reconciliation.schema.ts          |    4 [32m+[m[31m-[m
+ .../operations/schemas/yard-stock.schema.ts        |   45 [32m+[m[31m-[m
+ src/modules/outbox/outbox.controller.ts            |    6 [32m+[m[31m-[m
+ src/modules/outbox/outbox.module.ts                |   10 [32m+[m[31m-[m
+ src/modules/outbox/outbox.service.ts               |  123 [32m+[m[31m-[m
+ src/modules/pickups/dto/field-ops.dto.ts           |   83 [32m+[m[31m-[m
+ src/modules/pickups/dto/pickup.dto.ts              |   96 [32m+[m[31m-[m
+ .../pickups/pickup-state-machine.service.ts        |   16 [32m+[m[31m-[m
+ src/modules/pickups/pickups.controller.ts          |  295 [32m+++[m[31m-[m
+ src/modules/pickups/pickups.module.ts              |   37 [32m+[m[31m-[m
+ src/modules/pickups/pickups.service.ts             | 1523 [32m++++++++++++++++[m[31m----[m
+ src/modules/pickups/schemas/pickup-event.schema.ts |    2 [32m+[m
+ src/modules/pickups/schemas/pickup.schema.ts       |  188 [32m++[m[31m-[m
+ src/modules/realtime/realtime.gateway.ts           |  207 [32m++[m[31m-[m
+ src/modules/realtime/realtime.module.ts            |   14 [32m+[m[31m-[m
+ .../controllers/admin-routing.controller.ts        |  155 [32m+[m[31m-[m
+ src/modules/routing/routing.module.ts              |   10 [32m+[m
+ src/modules/routing/schemas/division.schema.ts     |   27 [32m+[m
+ src/modules/routing/schemas/vehicle.schema.ts      |    2 [32m+[m
+ .../routing/services/app-settings.service.ts       |   15 [32m+[m[31m-[m
+ .../routing/services/availability.service.ts       |  550 [32m++++++[m[31m-[m
+ .../routing/services/bulk-auto-assign.service.ts   |    5 [32m+[m[31m-[m
+ src/modules/routing/services/division.service.ts   |  248 [32m+++[m[31m-[m
+ src/modules/routing/services/holiday.service.ts    |    1 [32m+[m
+ src/modules/routing/services/route-runs.service.ts |  378 [32m++++[m[31m-[m
+ src/modules/routing/services/vehicle.service.ts    |   17 [32m+[m
+ src/modules/settlements/dto/settlement.dto.ts      |   48 [32m+[m[31m-[m
+ .../settlements/schemas/settlement.schema.ts       |   26 [32m+[m[31m-[m
+ src/modules/settlements/settlements.controller.ts  |  101 [32m+[m[31m-[m
+ src/modules/settlements/settlements.module.ts      |   16 [32m+[m
+ src/modules/settlements/settlements.service.ts     | 1067 [32m+++++++++++++[m[31m-[m
+ test/closing-code-in-app.spec.ts                   |   70 [32m+[m[31m-[m
+ test/closing-otp-completion.spec.ts                |  167 [32m++[m[31m-[m
+ test/code-confirms-summary.spec.ts                 |   62 [32m+[m[31m-[m
+ test/dynamic-data.spec.ts                          |   39 [32m+[m[31m-[m
+ test/employee-day-capacity.spec.ts                 |   52 [32m+[m[31m-[m
+ test/market-rates.spec.ts                          |   15 [32m+[m
+ test/realtime-outbox.spec.ts                       |   45 [32m+[m[31m-[m
+ test/security-hardening.spec.ts                    |    4 [32m+[m
+ test/settlement-completion.spec.ts                 |  198 [32m++[m[31m-[m
+ test/staff-roles.spec.ts                           |   22 [32m+[m
+ test/startup-port.spec.ts                          |   49 [32m+[m[31m-[m
+ test/whatsapp-notifications.spec.ts                |    7 [32m+[m[31m-[m
+ 99 files changed, 10303 insertions(+), 1094 deletions(-)

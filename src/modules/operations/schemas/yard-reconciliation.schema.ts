@@ -1,10 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 
 export type YardReconciliationDocument = HydratedDocument<YardReconciliation>;
 
 @Schema({ collection: 'operations_yard_reconciliations', timestamps: true })
 export class YardReconciliation {
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Division', default: null, index: true })
+  divisionId?: string | null;
   @Prop({ default: () => new Date().toISOString().split('T')[0] })
   date: string;
 

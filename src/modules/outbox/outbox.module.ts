@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { OutboxEvent, OutboxEventSchema } from '../../common/outbox/outbox-event.schema.js';
 import { Pickup, PickupSchema } from '../pickups/schemas/pickup.schema.js';
@@ -13,11 +13,12 @@ import { CustomerProfile, CustomerProfileSchema } from '../customers/schemas/cus
 import { Settlement, SettlementSchema } from '../settlements/schemas/settlement.schema.js';
 import { WhatsappNotificationsService } from '../notifications/whatsapp-notifications.service.js';
 import { WhatsappWebhookController } from '../notifications/whatsapp-webhook.controller.js';
+import { OUTBOX_SERVICE } from '../../common/outbox/service-tokens.js';
 
 @Module({
   imports: [
     RealtimeModule,
-    NotificationsModule,
+    forwardRef(() => NotificationsModule),
     IdentityModule,
     MongooseModule.forFeature([
       { name: OutboxEvent.name, schema: OutboxEventSchema },
@@ -29,7 +30,8 @@ import { WhatsappWebhookController } from '../notifications/whatsapp-webhook.con
     ]),
   ],
   controllers: [OutboxController, WhatsappWebhookController],
-  providers: [OutboxService, WhatsappNotificationsService],
-  exports: [OutboxService, MongooseModule],
+  providers: [OutboxService, WhatsappNotificationsService,
+    { provide: OUTBOX_SERVICE, useExisting: OutboxService }],
+  exports: [OutboxService, OUTBOX_SERVICE, MongooseModule],
 })
 export class OutboxModule {}

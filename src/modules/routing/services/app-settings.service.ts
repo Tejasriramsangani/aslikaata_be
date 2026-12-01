@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { AppSetting, AppSettingDocument } from '../schemas/app-setting.schema.js';
@@ -35,6 +35,19 @@ export class AppSettingsService {
     // 0 = every order is slot-booked: the customer picks a date + time slot and admin assigns a picker.
     // (Route-day / weekly scheduling is not in use yet.) Raise it to bring weekly routing back.
     return this.getSetting<number>('bulkLimitKg', DEFAULT_BULK_LIMIT_KG);
+  }
+
+  async getWorkingDays(): Promise<number[]> {
+    const days = await this.getSetting<unknown>('pickupWorkingDays', [1, 2, 3, 4, 5, 6, 7]);
+    if (!Array.isArray(days) || !days.length || days.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) throw new BadRequestException('Invalid pickup working-day configuration');
+    return [...new Set(days)].sort((a, b) => a - b);
+  }
+
+  async updateWorkingDays(days: unknown): Promise<number[]> {
+    if (!Array.isArray(days) || !days.length || days.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) throw new BadRequestException('Working days must be a non-empty list of weekdays from 1 to 7');
+    const normalized = [...new Set(days)].sort((a, b) => a - b);
+    await this.setSetting('pickupWorkingDays', normalized, 'Pickup weekdays, Monday=1 through Sunday=7');
+    return normalized;
   }
 
   async getOrderRules(): Promise<{

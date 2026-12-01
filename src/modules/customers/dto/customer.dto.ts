@@ -29,7 +29,16 @@ export class UpdateCustomerProfileDto {
   dateOfBirth?: string;
 }
 
-export class CreateAddressDto {
+export class SavePaymentPreferenceDto {
+  @IsIn(['CASH', 'UPI', 'DONATE'])
+  method: 'CASH' | 'UPI' | 'DONATE';
+
+  @IsOptional()
+  @IsString()
+  upiId?: string;
+}
+
+export class AddressDetailsDto {
   @IsNotEmpty()
   @IsString()
   line1: string;
@@ -58,10 +67,6 @@ export class CreateAddressDto {
   coordinates: [number, number]; // [longitude, latitude]
 
   @IsOptional()
-  @IsBoolean()
-  isDefault?: boolean;
-
-  @IsOptional()
   @IsIn(['HOME', 'WORK', 'OTHER'])
   label?: 'HOME' | 'WORK' | 'OTHER';
 
@@ -81,6 +86,16 @@ export class CreateAddressDto {
   @MaxLength(60)
   houseNumber?: string;
 }
+
+/** Existing create contract retains its separate primary-address option. */
+export class CreateAddressDto extends AddressDetailsDto {
+  @IsOptional()
+  @IsBoolean()
+  isDefault?: boolean;
+}
+
+/** Replaces editable details only; ownership and primary flags are never client-settable. */
+export class UpdateAddressDto extends AddressDetailsDto {}
 
 /** The customer's current location as captured by the app (GPS + resolved address). */
 export class SaveLocationDto {

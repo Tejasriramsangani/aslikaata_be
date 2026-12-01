@@ -12,6 +12,8 @@ import { SendOtpDto } from './dto/send-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
 import { AdminLoginDto, RefreshTokenDto } from './dto/admin-login.dto.js';
 import { JwtAuthGuard, Public } from '../../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { Roles, UserRole } from '../../common/decorators/roles.decorator.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import type { CurrentUserPayload } from '../../common/decorators/current-user.decorator.js';
 
@@ -58,5 +60,13 @@ export class IdentityController {
   @Get('me')
   async getMe(@CurrentUser() user: CurrentUserPayload) {
     return user;
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @Post('admin/reauthenticate')
+  @HttpCode(HttpStatus.OK)
+  async reauthenticateAdmin(@CurrentUser() user: CurrentUserPayload, @Body() body: { password: string }) {
+    return this.identityService.reauthenticateAdmin(user, body?.password);
   }
 }

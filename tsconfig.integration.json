@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "./.integration-dist", "incremental": false },
+  "include": ["src/**/*.ts", "test/integration/**/*.ts"],
+  "exclude": ["node_modules", "dist", "**/*.spec.ts"]
+}

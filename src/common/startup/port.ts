@@ -1,5 +1,11 @@
 import { createServer } from 'node:net';
 
+/** Isolated browser tests must not expose their backend outside this machine. */
+export function getListenHost(isIsolatedBrowserE2E: boolean, requestedHost?: string): string | undefined {
+  if (isIsolatedBrowserE2E) return '127.0.0.1';
+  return requestedHost === '127.0.0.1' || requestedHost === '::1' ? requestedHost : undefined;
+}
+
 /** Fail before initializing services when another instance owns the API port. */
 export function assertPortAvailable(port: number): Promise<void> {
   return new Promise((resolve, reject) => {

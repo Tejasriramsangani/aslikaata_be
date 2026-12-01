@@ -6,6 +6,7 @@ import { EmployeeProfile, EmployeeProfileSchema } from '../employees/schemas/emp
 import { DailyStatsService } from './daily-stats.service.js';
 import { AnalyticsService } from './analytics.service.js';
 import { AnalyticsController } from './analytics.controller.js';
+import { DashboardController, DashboardService } from './dashboard.controller.js';
 
 @Module({
   imports: [
@@ -15,8 +16,8 @@ import { AnalyticsController } from './analytics.controller.js';
       { name: EmployeeProfile.name, schema: EmployeeProfileSchema },
     ]),
   ],
-  controllers: [AnalyticsController],
-  providers: [DailyStatsService, AnalyticsService],
+  controllers: [AnalyticsController, DashboardController],
+  providers: [DailyStatsService, AnalyticsService, DashboardService],
   exports: [DailyStatsService, AnalyticsService, MongooseModule],
 })
 export class AnalyticsModule {}

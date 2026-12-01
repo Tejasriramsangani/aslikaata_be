@@ -1,10 +1,22 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 
 export type InwardVoucherDocument = HydratedDocument<InwardVoucher>;
 
 export interface InwardItemSubdoc {
   productId: string;
+  categoryId?: string;
+  rateRevisionId?: string;
+  publishedRatePaise?: number;
+  unitRatePaise?: number;
+  negotiatedRatePaise?: number;
+  rateDifferencePaise?: number;
+  rateDifferencePercent?: number;
+  rateOverrideReason?: string | null;
+  rateOverrideById?: string | null;
+  rateOverrideApprovedById?: string | null;
+  rateOverrideApprovedAt?: Date | null;
+  lineTotalPaise?: number;
   categoryName: string;
   productName: string;
   ratePerKgRupees: number;
@@ -20,6 +32,15 @@ export class InwardVoucher {
   @Prop({ required: true, unique: true, uppercase: true, trim: true, index: true })
   voucherNumber: string;
 
+  @Prop({ type: String, trim: true, default: null })
+  purchaseRequestId?: string | null;
+
+  @Prop({ type: String, trim: true, default: null })
+  purchasePayloadHash?: string | null;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', default: null, index: true })
+  createdById?: string | null;
+
   @Prop({
     required: true,
     enum: ['DOORSTEP_PICKUP', 'YARD_WALK_IN', 'B2B_COMMERCIAL'],
@@ -28,7 +49,7 @@ export class InwardVoucher {
   })
   channel: string;
 
-  @Prop({ default: 'div_vja_central' })
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null, index: true })
   divisionId: string;
 
   @Prop({ default: 'Vijayawada Central Yard' })
@@ -36,6 +57,9 @@ export class InwardVoucher {
 
   @Prop({ required: true, trim: true })
   sellerName: string;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'YardSupplier', default: null, index: true, immutable: true })
+  supplierId?: string | null;
 
   @Prop({ default: '' })
   sellerPhone: string;
@@ -79,10 +103,22 @@ export class InwardVoucher {
   @Prop({ required: true, default: 0 })
   grandTotalRupees: number;
 
+  @Prop({ type: Number, default: 0, min: 0 })
+  grandTotalPaise: number;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  paidAmountPaise: number;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  pendingPaymentPaise: number;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  outstandingPayablePaise: number;
+
   @Prop({ default: 'CASH', enum: ['CASH', 'UPI_INSTANT', 'NEFT_RTGS'] })
   paymentMethod: string;
 
-  @Prop({ default: 'PAID' })
+  @Prop({ default: 'PAID', enum: ['UNPAID', 'PENDING_RECONCILIATION', 'PARTIAL', 'PAID'] })
   paymentStatus: string;
 
   @Prop({ default: 'System Operator' })
@@ -103,3 +139,4 @@ export class InwardVoucher {
 
 export const InwardVoucherSchema = SchemaFactory.createForClass(InwardVoucher);
 InwardVoucherSchema.index({ channel: 1, createdAt: -1 });
+InwardVoucherSchema.index({ purchaseRequestId: 1 }, { unique: true, partialFilterExpression: { purchaseRequestId: { $type: 'string' } }, name: 'unique_purchase_request_id' });

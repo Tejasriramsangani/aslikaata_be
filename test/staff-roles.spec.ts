@@ -10,6 +10,7 @@ import { MarketRatesController } from '../src/modules/market-rates/market-rates.
 import { AdminUsersController } from '../src/modules/identity/admin-users.controller.js';
 import { AdminRoutingController } from '../src/modules/routing/controllers/admin-routing.controller.js';
 import { PickupsController } from '../src/modules/pickups/pickups.controller.js';
+import { DashboardController } from '../src/modules/analytics/dashboard.controller.js';
 
 const guard = new RolesGuard(new Reflector());
 
@@ -58,6 +59,9 @@ describe('Staff role permissions (RolesGuard + @StaffAccess)', () => {
     expect(can(OperationsController, 'createFuelLog', 'YARD_MANAGER', 'POST')).toBe(false);
     expect(can(OperationsController, 'issueCashFloat', 'YARD_MANAGER', 'POST')).toBe(false);
     expect(can(PickupsController, 'assignPickup', 'YARD_MANAGER', 'POST')).toBe(false);
+    expect(can(OperationsController, 'createYard', 'YARD_MANAGER', 'POST')).toBe(true);
+    expect(can(OperationsController, 'applyYardStockMovement', 'YARD_MANAGER', 'POST')).toBe(true);
+    expect(can(OperationsController, 'getYardStockMovementHistory', 'YARD_MANAGER')).toBe(true);
   });
 
   it('Dispatcher: assigns pickups and manages fleet/routes but cannot post inward vouchers or issue cash', () => {
@@ -68,13 +72,31 @@ describe('Staff role permissions (RolesGuard + @StaffAccess)', () => {
     expect(can(OperationsController, 'issueCashFloat', 'DISPATCHER', 'POST')).toBe(false);
   });
 
+  it('Admin staff role can use only the explicitly enabled manual assignment controls', () => {
+    expect(can(PickupsController, 'assignPickup', 'ADMIN', 'POST')).toBe(true);
+    expect(can(PickupsController, 'manualAssignmentOptions', 'ADMIN')).toBe(true);
+    expect(can(PickupsController, 'unassignPickup', 'ADMIN', 'POST')).toBe(false);
+    expect(can(PickupsController, 'reassignPickup', 'ADMIN', 'POST')).toBe(false);
+    expect(ALL_STAFF).not.toContain(StaffRole.ADMIN);
+    expect(can(DashboardController, 'locations', 'ADMIN')).toBe(true);
+    expect(can(DashboardController, 'records', 'ADMIN')).toBe(true);
+  });
+
   it('Accountant: issues/settles cash floats and reads financials but cannot assign pickups or edit the fleet', () => {
     expect(can(OperationsController, 'issueCashFloat', 'ACCOUNTANT', 'POST')).toBe(true);
     expect(can(OperationsController, 'getUnitEconomicsAndPnL', 'ACCOUNTANT')).toBe(true);
     expect(can(OperationsController, 'getInwardVouchers', 'ACCOUNTANT')).toBe(true);
     expect(can(OperationsController, 'createInwardVoucher', 'ACCOUNTANT', 'POST')).toBe(false);
+    expect(can(OperationsController, 'getInventoryDashboard', 'ACCOUNTANT')).toBe(true);
+    expect(can(OperationsController, 'applyYardStockMovement', 'ACCOUNTANT', 'POST')).toBe(false);
     expect(can(PickupsController, 'assignPickup', 'ACCOUNTANT', 'POST')).toBe(false);
     expect(can(AdminRoutingController, 'listDivisions', 'ACCOUNTANT')).toBe(true);
+  });
+
+  it('restricts yard configuration and physical stock mutation from Dispatcher role', () => {
+    expect(can(OperationsController, 'getInventoryDashboard', 'DISPATCHER')).toBe(false);
+    expect(can(OperationsController, 'createYard', 'DISPATCHER', 'POST')).toBe(false);
+    expect(can(OperationsController, 'applyYardStockMovement', 'DISPATCHER', 'POST')).toBe(false);
   });
 
   it('every staff role can read the shared navigation data (divisions, pickups)', () => {

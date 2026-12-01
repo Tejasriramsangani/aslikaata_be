@@ -10,6 +10,14 @@ const MOBILE = '9876543210';
 const CUSTOMER = OID(2);
 const EMPLOYEE_USER = OID(9);
 
+function query(result: unknown) {
+  const promise: any = Promise.resolve(result);
+  promise.session = vi.fn(() => promise);
+  promise.sort = vi.fn(() => promise);
+  promise.exec = vi.fn(async () => result);
+  return promise;
+}
+
 /** Tiny in-memory otpchallenges collection that understands the filters the service uses. */
 function fakeOtpModel() {
   const rows: any[] = [];
@@ -21,9 +29,7 @@ function fakeOtpModel() {
     });
   return {
     rows,
-    findOne: vi.fn((filter: any) => ({
-      sort: async () => [...rows].reverse().find((r) => matches(r, filter)) ?? null,
-    })),
+    findOne: vi.fn((filter: any) => query([...rows].reverse().find((r) => matches(r, filter)) ?? null)),
     create: vi.fn(async (doc: any) => {
       const row = { attempts: 0, consumedAt: null, createdAt: new Date(), save: vi.fn(async () => undefined), ...doc };
       rows.push(row);
@@ -38,9 +44,11 @@ function fakeOtpModel() {
 /** Real PickupStateMachineService (real transition rules); only the database is faked. */
 function build(status: PickupStatus = PickupStatus.SUMMARY_READY, summaryHash = 'HASH-1') {
   const pickup: any = {
+    assignment: { employeeProfileId: OID(3) },
     _id: { toString: () => OID(1) },
     pickupCode: 'AK-TESTCODE',
     customerId: CUSTOMER,
+    settlementPreference: 'CASH',
     status,
     items: [],
     totals: { grossWeightGrams: 1000, wastageGrams: 0, netWeightGrams: 1000, totalAmount: 5000 },
@@ -50,8 +58,9 @@ function build(status: PickupStatus = PickupStatus.SUMMARY_READY, summaryHash = 
   };
   const otpModel = fakeOtpModel();
   let settlement: any = null;
+  const employee = { _id: { toString: () => OID(3) }, fullName: 'Ramesh' };
   const settlementModel: any = {
-    findOne: vi.fn(async (f: any) => (f.idempotencyKey ? null : settlement)),
+    findOne: vi.fn((f: any) => query(f.idempotencyKey ? null : settlement)),
     create: vi.fn(async (doc: any) => {
       const list = Array.isArray(doc);
       settlement = { _id: OID(5), settledAt: new Date(), ...(list ? doc[0] : doc) };
@@ -67,18 +76,20 @@ function build(status: PickupStatus = PickupStatus.SUMMARY_READY, summaryHash = 
     {} as any,
     { create: vi.fn(async () => [{ invoiceNumber: 'INV-10001' }]) } as any,
     {
-      findById: vi.fn(async () => pickup),
-      findOne: vi.fn(async (f: any) => (String(f.customerId) === CUSTOMER ? pickup : null)),
+      findById: vi.fn(() => query(pickup)),
+      findOne: vi.fn((f: any) => query(String(f.customerId) === CUSTOMER ? pickup : null)),
     } as any,
     otpModel as any,
-    { findById: vi.fn(async () => ({ mobile: MOBILE })) } as any,
-    { findOne: vi.fn(async () => ({ _id: { toString: () => OID(3) }, fullName: 'Ramesh' })) } as any,
+    { findById: vi.fn(() => query({ mobile: MOBILE })) } as any,
+    { findOne: vi.fn(() => query(employee)), findById: vi.fn(() => query(employee)) } as any,
     stateMachine,
     { generateInvoiceNumber: vi.fn(async () => 'INV-10001') } as any,
     { runInTransaction: vi.fn(async (fn: any) => fn({ id: 'txn' })) } as any,
     {} as any,
     outbox,
     undefined,
+    undefined,
+    { create: vi.fn(async () => [{ _id: OID(31) }]) } as any,
   );
   return { service, pickup, otpModel, settlementModel, eventModel, outbox, getSettlement: () => settlement };
 }
@@ -86,13 +97,15 @@ function build(status: PickupStatus = PickupStatus.SUMMARY_READY, summaryHash = 
 describe('The customer code confirms the weighing summary (no separate approve step)', () => {
   it('shows the code with the summary, as soon as it is ready', async () => {
     const { service } = build(PickupStatus.SUMMARY_READY);
-    const { code } = await service.getClosingCode(OID(1), CUSTOMER);
+    const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
     expect(code).toMatch(/^\d{6}$/);
   });
 
   it('one code entry takes SUMMARY_READY all the way to COMPLETED, with the customer confirmation and payment recorded', async () => {
     const { service, pickup, eventModel, settlementModel, getSettlement } = build(PickupStatus.SUMMARY_READY);
-    const { code } = await service.getClosingCode(OID(1), CUSTOMER);
+    pickup.settlementPreference = 'UPI';
+    pickup.customerUpiId = 'test-customer@upi';
+    const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
 
     const { pickup: done } = await service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, {
       code,
@@ -123,14 +136,27 @@ describe('The customer code confirms the weighing summary (no separate approve s
 
   it('defaults to a cash payment', async () => {
     const { service, getSettlement } = build(PickupStatus.SUMMARY_READY);
-    const { code } = await service.getClosingCode(OID(1), CUSTOMER);
+    const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
     await service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, { code } as any);
     expect(getSettlement().type).toBe('CASH');
   });
 
+  it('rejects a payment-method switch before OTP consumption or settlement', async () => {
+    const { service, pickup, otpModel, settlementModel } = build(PickupStatus.SUMMARY_READY);
+    const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
+
+    await expect(service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER,
+      { code, paymentType: 'UPI', upiReference: 'TEST-UTR' } as any))
+      .rejects.toThrow(/Payment method differs from the customer selection/);
+
+    expect(pickup.status).toBe(PickupStatus.SUMMARY_READY);
+    expect(otpModel.rows[0].consumedAt).toBeNull();
+    expect(settlementModel.create).not.toHaveBeenCalled();
+  });
+
   it('a wrong code changes nothing: no confirmation, no payment', async () => {
     const { service, pickup, settlementModel, otpModel } = build(PickupStatus.SUMMARY_READY);
-    const { code } = await service.getClosingCode(OID(1), CUSTOMER);
+    const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
     const wrong = code === '000000' ? '111111' : '000000';
 
     await expect(
@@ -144,7 +170,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
 
   it('a code stops working if the amounts change after the customer saw them', async () => {
     const { service, pickup, otpModel } = build(PickupStatus.SUMMARY_READY, 'HASH-1');
-    const { code: oldCode } = await service.getClosingCode(OID(1), CUSTOMER);
+    const { code: oldCode } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
 
     // the picker re-weighs: new summary, new hash
     pickup.confirmation.summaryHash = 'HASH-2';
@@ -155,7 +181,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
     expect(pickup.status).toBe(PickupStatus.SUMMARY_READY);
 
     // the customer's app asks again and gets a fresh code for the new summary
-    const fresh = await service.getClosingCode(OID(1), CUSTOMER);
+    const fresh = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
     expect(otpModel.rows).toHaveLength(2);
     expect(otpModel.rows[1].summaryHash).toBe('HASH-2');
     const { pickup: done } = await service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, { code: fresh.code } as any);
@@ -164,8 +190,8 @@ describe('The customer code confirms the weighing summary (no separate approve s
 
   it('still shows the same code while the summary is unchanged', async () => {
     const { service, otpModel } = build(PickupStatus.SUMMARY_READY);
-    const first = await service.getClosingCode(OID(1), CUSTOMER);
-    const second = await service.getClosingCode(OID(1), CUSTOMER);
+    const first = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
+    const second = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
     expect(second.code).toBe(first.code);
     expect(otpModel.rows).toHaveLength(1);
   });
@@ -175,7 +201,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
       const { service, settlementModel } = build(status);
       // a SETTLED pickup already has its payment recorded
       if (status === PickupStatus.SETTLED) await settlementModel.create({ type: 'CASH', amount: 5000 });
-      const { code } = await service.getClosingCode(OID(1), CUSTOMER);
+      const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
       const { pickup } = await service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, { code } as any);
       expect(pickup.status).toBe(PickupStatus.COMPLETED);
     }
@@ -183,7 +209,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
 
   it('is not available before the summary exists', async () => {
     const { service } = build(PickupStatus.MEASURED);
-    await expect(service.getClosingCode(OID(1), CUSTOMER)).rejects.toThrow(BadRequestException);
+    await expect(service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true })).rejects.toThrow(BadRequestException);
   });
 
   it('cannot be used for a different pickup\'s summary hash', async () => {

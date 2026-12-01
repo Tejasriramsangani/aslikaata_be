@@ -57,6 +57,10 @@ export class OutboxController {
       throw new NotFoundException('Pickup not found');
     }
 
+    if (!pickup.assignment?.employeeProfileId || String(pickup.assignment.employeeProfileId) !== String(employee._id)) {
+      throw new NotFoundException('Pickup not found');
+    }
+
     if (pickup.status !== PickupStatus.ON_THE_WAY) {
       throw new BadRequestException(
         `Location can only be streamed while pickup is ON_THE_WAY. Current status is ${pickup.status}.`,
@@ -74,7 +78,7 @@ export class OutboxController {
     };
 
     // Broadcasts to pickup room (customer) and admin dashboard
-    this.realtimeGateway.emitEmployeeLocation(pickupId, locationPayload);
+    await this.realtimeGateway.emitEmployeeLocation(pickupId, locationPayload);
 
     return { success: true, message: 'Location broadcasted successfully' };
   }

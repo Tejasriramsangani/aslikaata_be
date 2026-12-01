@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Interval } from '@nestjs/schedule';
 import { Model, type ClientSession } from 'mongoose';
@@ -11,11 +11,18 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { NotificationType } from '../notifications/schemas/notification.schema.js';
 import { planNotifications } from '../notifications/notification-templates.js';
 import { WhatsappNotificationsService, WHATSAPP_JOB } from '../notifications/whatsapp-notifications.service.js';
+import { PaymentCommunicationService } from '../notifications/payment-communication.service.js';
+import { Settlement, SettlementDocument, PayoutStatus } from '../settlements/schemas/settlement.schema.js';
 
 @Injectable()
-export class OutboxService {
+export class OutboxService implements OnModuleDestroy {
   private readonly logger = new Logger(OutboxService.name);
   private isProcessing = false;
+  private shuttingDown = false;
+
+  onModuleDestroy(): void {
+    this.shuttingDown = true;
+  }
 
   constructor(
     @InjectModel(OutboxEvent.name)
@@ -27,6 +34,8 @@ export class OutboxService {
     private readonly employeeProfileModel: Model<EmployeeProfileDocument>,
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly whatsapp?: WhatsappNotificationsService,
+    @Optional() @Inject(forwardRef(() => PaymentCommunicationService)) private readonly paymentComm?: PaymentCommunicationService,
+    @Optional() @InjectModel(Settlement.name) private readonly settlementModel?: Model<SettlementDocument>,
   ) {}
 
   /**
@@ -47,7 +56,7 @@ export class OutboxService {
           retryCount: 0,
         },
       ],
-      { session },
+      { session, ordered: true },
     );
     return event;
   }
@@ -58,6 +67,7 @@ export class OutboxService {
    */
   @Interval(5000)
   async handleScheduledProcessing() {
+    if (this.shuttingDown || process.env.DISABLE_SCHEDULED_JOBS === 'true') return;
     if (this.isProcessing) return;
     this.isProcessing = true;
     try {
@@ -116,35 +126,46 @@ export class OutboxService {
    */
   private async dispatchEvent(eventType: string, payload: Record<string, any>, occurredAt?: Date) {
     switch (eventType) {
+      case 'payment.instruction.recorded':
+        // P5 records a non-dispatchable instruction. Never route it to a payout or
+        // payment-success notification worker. Pickup clients may refresh status.
+        if (payload.pickupId) await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
+        await this.enqueueAuthoritativePaymentNotification(eventType, payload);
+        break;
       case 'pickup.requested':
-        this.realtimeGateway.emitToAdminQueue('pickup.requested', payload);
+        await this.realtimeGateway.emitToAdminQueue('pickup.requested', payload);
         break;
 
       case 'pickup.assigned':
         if (payload.employeeUserId) {
-          this.realtimeGateway.emitToEmployee(payload.employeeUserId, 'pickup.assigned', payload);
+          await this.realtimeGateway.emitToEmployee(payload.employeeUserId, 'pickup.assigned', payload);
         }
         if (payload.customerId) {
-          this.realtimeGateway.emitToUser(payload.customerId, 'pickup.assigned', payload);
+          await this.realtimeGateway.emitToUser(payload.customerId, 'pickup.assigned', payload);
         }
-        this.realtimeGateway.emitToAdminDashboard('pickup.assigned', payload);
+        await this.realtimeGateway.emitToAdminDashboard('pickup.assigned', payload);
         break;
 
       case 'pickup.status_changed':
         if (payload.pickupId) {
-          this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.status_changed', payload);
+          await this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.status_changed', payload);
         }
-        this.realtimeGateway.emitToAdminDashboard('pickup.status_changed', payload);
+        await this.realtimeGateway.emitToAdminDashboard('pickup.status_changed', payload);
         await this.notifyEmployeeOfPickupChange(payload);
         await this.sendPlannedNotifications(eventType, payload);
         break;
 
+      case 'pickup.activity':
+        if (payload.pickupId) await this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.activity', payload);
+        await this.realtimeGateway.emitToAdminDashboard('pickup.activity', payload);
+        break;
+
       case 'summary.ready':
         if (payload.customerId) {
-          this.realtimeGateway.emitToUser(payload.customerId, 'summary.ready', payload);
+          await this.realtimeGateway.emitToUser(payload.customerId, 'summary.ready', payload);
         }
         if (payload.pickupId) {
-          this.realtimeGateway.emitToPickup(payload.pickupId, 'summary.ready', payload);
+          await this.realtimeGateway.emitToPickup(payload.pickupId, 'summary.ready', payload);
         }
         await this.sendPlannedNotifications(eventType, payload);
         break;
@@ -152,34 +173,102 @@ export class OutboxService {
       case 'settlement.completed':
       case 'otp.verified':
         if (payload.pickupId) {
-          this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
+          await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
         }
         break;
 
       case 'pickup.completed':
         if (payload.pickupId) {
-          this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.completed', payload);
+          await this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.completed', payload);
         }
-        this.realtimeGateway.emitToAdminDashboard('pickup.completed', payload);
+        await this.realtimeGateway.emitToAdminDashboard('pickup.completed', payload);
         break;
 
       case 'employee.approved':
       case 'employee.document_rejected':
         if (payload.employeeUserId) {
-          this.realtimeGateway.emitToEmployee(payload.employeeUserId, eventType, payload);
+          await this.realtimeGateway.emitToEmployee(payload.employeeUserId, eventType, payload);
         }
-        this.realtimeGateway.emitToAdminDashboard(eventType, payload);
+        await this.realtimeGateway.emitToAdminDashboard(eventType, payload);
         await this.sendPlannedNotifications(eventType, payload);
+        break;
+
+      case 'employee.cash-custody-restriction-changed':
+        if (payload.employeeUserId) {
+          await this.realtimeGateway.emitToEmployee(payload.employeeUserId, eventType, payload);
+        }
+        await this.realtimeGateway.emitToAdminDashboard(eventType, payload);
+        break;
+
+      case 'payment.payout.confirmed':
+      case 'payout.reversal.recorded':
+      case 'payout.exception.created':
+      case 'payout.exception.repayment_approved':
+        if (payload.pickupId) {
+          await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
+        }
+        await this.enqueueAuthoritativePaymentNotification(eventType, payload);
         break;
 
       default:
         this.logger.log(`Default event dispatch: ${eventType}`);
         if (payload.pickupId) {
-          this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
+          await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
         }
     }
     // Best-effort preparation is separate from push/socket delivery and never sends in a business request.
     await this.whatsapp?.handleDomainEvent(eventType, payload, occurredAt);
+  }
+
+  /** Creates durable sanitized payment notification intent from outbox domain events using live settlement truth. */
+  private async enqueueAuthoritativePaymentNotification(eventType: string, payload: Record<string, any>) {
+    if (!this.paymentComm) return;
+    try {
+      const pickupId = payload.pickupId ? String(payload.pickupId) : null;
+      const pickup = pickupId ? await this.pickupModel.findById(pickupId).select('customerId divisionId pickupCode totals').lean() : null;
+      const recipientUserId = String(payload.customerId || pickup?.customerId || '');
+      if (!recipientUserId) return;
+      const settlement = pickupId && this.settlementModel
+        ? await this.settlementModel.findOne({ pickupId }).select('payoutStatus amount').lean()
+        : null;
+      const currentPaymentState = settlement?.payoutStatus === PayoutStatus.CONFIRMED ? 'SUCCESSFUL' : null;
+      const purpose =
+        eventType === 'payment.payout.confirmed'
+          ? 'PAYMENT_SUCCESSFUL'
+          : eventType === 'payout.reversal.recorded'
+            ? (payload.isFullReversal ? 'PAYMENT_FULL_REVERSAL' : 'PAYMENT_PARTIAL_REVERSAL')
+            : eventType === 'payout.exception.repayment_approved'
+              ? 'REPAYMENT_PROCESSING'
+              : eventType === 'payout.exception.created'
+                ? 'PAYMENT_UNDER_INVESTIGATION'
+                : 'PAYMENT_PENDING_CONFIRMATION';
+      const amountPaise = Number(payload.amountPaise || settlement?.amount || pickup?.totals?.totalAmount || 0);
+      await this.paymentComm.enqueuePaymentNotification({
+        domainEventId: `${eventType}:${String(payload.instructionId || payload.exceptionId || pickupId || Date.now())}`,
+        purpose,
+        recipientUserId,
+        recipientRole: 'CUSTOMER',
+        channel: 'IN_APP',
+        pickupId,
+        instructionId: payload.instructionId ? String(payload.instructionId) : null,
+        divisionId: payload.divisionId ? String(payload.divisionId) : pickup?.divisionId ? String(pickup.divisionId) : null,
+        variables: {
+          ...(amountPaise > 0 ? { amount: (amountPaise / 100).toFixed(2) } : {}),
+          ...(pickup?.pickupCode ? { pickupReference: pickup.pickupCode } : {}),
+        },
+        safeSummaryText:
+          purpose === 'PAYMENT_SUCCESSFUL'
+            ? `Payout confirmed for pickup ${pickup?.pickupCode || pickupId || ''}.`
+            : purpose === 'PAYMENT_FULL_REVERSAL' || purpose === 'PAYMENT_PARTIAL_REVERSAL'
+              ? 'A bank/provider payment reversal update has been recorded.'
+              : purpose === 'REPAYMENT_PROCESSING'
+                ? 'Controlled repayment authorization recorded.'
+                : 'Payment update recorded; awaiting authoritative confirmation.',
+        currentPaymentState,
+      });
+    } catch (err: any) {
+      this.logger.warn(`Could not enqueue payment communication intent for ${eventType}: ${err.message}`);
+    }
   }
 
   /**

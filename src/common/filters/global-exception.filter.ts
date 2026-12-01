@@ -32,7 +32,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
     } else if (typeof exception === 'object' && exception !== null) {
       const err = exception as any;
-      if (err.name === 'ValidationError') {
+      if (err.name === 'VersionError') {
+        status = HttpStatus.CONFLICT;
+        message = 'This record changed while you were working. Refresh and try again.';
+      } else if (err.name === 'ValidationError') {
         // Mongoose validation error
         status = HttpStatus.BAD_REQUEST;
         message = 'Validation error occurred';
@@ -55,7 +58,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       data: null,
       error: {
         statusCode: status,
-        message,
+        message: typeof message === 'string'
+          ? message.replaceAll(/\b\d{9,18}\b/g, '****').replaceAll(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+          : message,
         details,
         path: request.url,
       },

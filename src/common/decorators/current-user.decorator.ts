@@ -8,6 +8,10 @@ export interface CurrentUserPayload {
   sessionId?: string;
   /** Admin-panel staff role (SUPER_ADMIN, YARD_MANAGER, ...). Only set for ADMIN users. */
   staffRole?: string;
+  productAnalyticsRead?: boolean;
+  /** Session authentication / step-up timestamps for sensitive action recency checks. */
+  authenticatedAt?: string;
+  reauthenticatedAt?: string | null;
 }
 
 export const CurrentUser = createParamDecorator(

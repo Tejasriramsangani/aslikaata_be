@@ -156,4 +156,19 @@ describe('MarketRatesService – enable & re-price rules', () => {
     await service.enable(OID(1), OID(9), 90);
     expect(setProductRate.mock.calls[0][0].ratePerKg).toBe(50);
   });
+
+  it('does not seed market benchmark rows for unpriced catalog products', async () => {
+    const updateOne = vi.fn();
+    const seedingService = new MarketRatesService(
+      { updateOne } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(seedingService.ensureSeed()).resolves.toBe(0);
+    expect(updateOne).not.toHaveBeenCalled();
+  });
 });

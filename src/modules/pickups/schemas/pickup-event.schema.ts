@@ -40,6 +40,8 @@ export class PickupEvent {
 
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   payload?: Record<string, any>;
+
+  occurredAt?: Date;
 }
 
 export const PickupEventSchema = SchemaFactory.createForClass(PickupEvent);

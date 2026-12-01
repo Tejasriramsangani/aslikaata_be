@@ -26,24 +26,6 @@ const DEFAULT_DISCOUNT_PERCENT = 10;
 /** Never publish a customer rate below ₹0.50/kg. */
 const MIN_RATE_PAISE = 50;
 
-/** Common scrap items beyond the default catalog. Rate 0 = admin must set it first. */
-const EXTRA_MARKET_ITEMS: Array<{
-  code: string;
-  name: string;
-  categoryCode: string;
-  categoryName: string;
-}> = [
-  { code: 'CAR_BODY', name: 'Car Body / MS Scrap', categoryCode: 'METAL', categoryName: 'Metal' },
-  { code: 'RADIATOR', name: 'Radiator (Copper/Brass)', categoryCode: 'METAL', categoryName: 'Metal' },
-  { code: 'AC_COMPRESSOR', name: 'AC Compressor', categoryCode: 'METAL', categoryName: 'Metal' },
-  { code: 'TIN', name: 'Tin', categoryCode: 'METAL', categoryName: 'Metal' },
-  { code: 'CATALYTIC_CONVERTER', name: 'Catalytic Converter', categoryCode: 'METAL', categoryName: 'Metal' },
-  { code: 'INVERTER_BATTERY', name: 'Inverter Battery', categoryCode: 'E_WASTE', categoryName: 'E-Waste' },
-  { code: 'UPS_BATTERY', name: 'UPS Battery', categoryCode: 'E_WASTE', categoryName: 'E-Waste' },
-  { code: 'TWO_WHEELER_BATTERY', name: 'Two Wheeler Battery', categoryCode: 'E_WASTE', categoryName: 'E-Waste' },
-  { code: 'LITHIUM_ION_BATTERY', name: 'Lithium Ion Battery', categoryCode: 'E_WASTE', categoryName: 'E-Waste' },
-];
-
 const CATEGORY_EMOJI: Record<string, string> = Object.fromEntries(
   DEFAULT_CATALOG_SEED.map((g) => [g.category.code, g.category.emoji]),
 );
@@ -87,6 +69,10 @@ export class MarketRatesService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (process.env.SKIP_STARTUP_SEEDING === 'true') {
+      this.logger.log('Market-rate startup seeding skipped by SKIP_STARTUP_SEEDING.');
+      return;
+    }
     try {
       const created = await this.ensureSeed();
       if (created > 0) this.logger.log(`Seeded ${created} ${MARKET.label} market rate rows`);
@@ -97,18 +83,16 @@ export class MarketRatesService implements OnModuleInit {
 
   /** Inserts missing rows only; never overwrites rates an admin or feed has set. */
   async ensureSeed(): Promise<number> {
-    const seedRows = [
-      ...DEFAULT_CATALOG_SEED.flatMap((group) =>
+    const seedRows = DEFAULT_CATALOG_SEED.flatMap((group) =>
         group.products.map((p) => ({
           code: p.code,
           name: p.name,
           categoryCode: group.category.code,
           categoryName: group.category.name,
-          ratePerKgPaise: p.ratePaise,
+          // Missing benchmark is explicitly unconfigured; never seed a price.
+          ratePerKgPaise: p.ratePaise ?? 0,
         })),
-      ),
-      ...EXTRA_MARKET_ITEMS.map((i) => ({ ...i, ratePerKgPaise: 0 })),
-    ];
+      ).filter((row) => Number.isSafeInteger(row.ratePerKgPaise) && row.ratePerKgPaise > 0);
 
     let created = 0;
     for (const row of seedRows) {
@@ -129,7 +113,7 @@ export class MarketRatesService implements OnModuleInit {
       this.marketModel.find({ marketKey: MARKET.key }).lean(),
       this.productModel.find().lean(),
       this.categoryModel.find().lean(),
-      this.rateModel.find({ effectiveTo: null }).lean(),
+      this.rateModel.find({ effectiveTo: null, isSyntheticTestRate: { $ne: true } }).lean(),
     ]);
 
     const productByCode = new Map(products.map((p) => [String(p.code).toUpperCase(), p]));
@@ -137,18 +121,23 @@ export class MarketRatesService implements OnModuleInit {
     const rateByProduct = new Map(activeRates.map((r) => [String(r.productId), r]));
 
     const q = (opts.search || '').trim().toLowerCase();
-    const searched = rows.filter(
-      (r) =>
-        !q ||
+    const searched = rows.filter((r) => {
+      const product = productByCode.get(String(r.code).toUpperCase());
+      const category = product ? categoryById.get(String(product.categoryId)) : undefined;
+      const activeCatalogEntry = Boolean(
+        product && product.isActive !== false && product.archivedAt == null &&
+        category && category.isActive !== false && category.archivedAt == null,
+      );
+      return activeCatalogEntry && (!q ||
         r.name.toLowerCase().includes(q) ||
         r.code.toLowerCase().includes(q) ||
-        r.categoryName.toLowerCase().includes(q),
-    );
+        r.categoryName.toLowerCase().includes(q));
+    });
 
     const mapped = searched.map((r) => {
       const product = productByCode.get(r.code);
       const category = product ? categoryById.get(String(product.categoryId)) : undefined;
-      const enabled = Boolean(product?.isActive !== false && product && category?.isActive !== false);
+      const enabled = Boolean(product?.isActive !== false && product?.archivedAt == null && product && category?.isActive !== false && category?.archivedAt == null);
       const active = product ? rateByProduct.get(String(product._id)) : undefined;
       const hasBenchmark = Boolean(active?.marketBenchmarkRate && active.marketBenchmarkRate > 0);
       const changePct =
@@ -159,9 +148,9 @@ export class MarketRatesService implements OnModuleInit {
       return {
         id: String(r._id),
         code: r.code,
-        name: r.name,
-        categoryCode: r.categoryCode,
-        categoryName: r.categoryName,
+        name: product?.name || r.name,
+        categoryCode: category?.code || r.categoryCode,
+        categoryName: category?.name || r.categoryName,
         marketRatePerKg: toRupees(r.ratePerKgPaise),
         previousRatePerKg: r.previousRatePerKgPaise ? toRupees(r.previousRatePerKgPaise) : null,
         changePct,
@@ -360,6 +349,7 @@ export class MarketRatesService implements OnModuleInit {
 
   @Cron(CronExpression.EVERY_HOUR)
   async scheduledRefresh() {
+    if (process.env.DISABLE_SCHEDULED_JOBS === 'true') return;
     if (!this.feed.isConfigured()) return;
     try {
       await this.refreshFromFeed(SYSTEM_USER_ID);
@@ -411,8 +401,11 @@ export class MarketRatesService implements OnModuleInit {
     discountPercent: number,
   ): Promise<boolean> {
     const active = await this.rateModel
-      .findOne({ productId: product._id.toString(), effectiveTo: null })
+      .findOne({ productId: product._id.toString(), effectiveTo: null, isSyntheticTestRate: { $ne: true } })
       .sort({ effectiveFrom: -1 });
+    // Benchmark sync publishes kilogram prices only. Piece rates require a
+    // separate, unit-aware administrative revision and must never be recast as KG.
+    if (active && ((active.pricingModel ?? 'FIXED_PER_KG') !== 'FIXED_PER_KG' || active.ratePerKg == null)) return false;
 
     let marginType: string;
     let delta: number;
@@ -427,8 +420,8 @@ export class MarketRatesService implements OnModuleInit {
       // A customer rate exists but no benchmark was ever recorded: keep the price
       // customers see today and store the gap as a flat margin.
       marginType = 'FLAT';
-      delta = active.ratePerKg - benchmarkPaise;
-      ratePaise = active.ratePerKg;
+      delta = active.ratePerKg! - benchmarkPaise;
+      ratePaise = active.ratePerKg!;
     } else {
       marginType = 'PERCENTAGE';
       delta = -Math.abs(discountPercent);
@@ -438,6 +431,8 @@ export class MarketRatesService implements OnModuleInit {
     await this.catalogService.setProductRate(
       {
         productId: product._id.toString(),
+        expectedRateId: active?._id?.toString(),
+        pricingUnit: 'KG',
         ratePerKg: ratePaise,
         marketBenchmarkRate: benchmarkPaise,
         marginDelta: delta,

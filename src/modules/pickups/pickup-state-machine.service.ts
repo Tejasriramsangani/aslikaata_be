@@ -44,7 +44,7 @@ export class PickupStateMachineService {
   private readonly allowedTransitions: Record<PickupStatus, PickupStatus[]> = {
     [PickupStatus.REQUESTED]: [PickupStatus.SCHEDULED, PickupStatus.ASSIGNED, PickupStatus.CANCELLED],
     [PickupStatus.SCHEDULED]: [PickupStatus.ASSIGNED, PickupStatus.CANCELLED],
-    [PickupStatus.ASSIGNED]: [PickupStatus.ON_THE_WAY, PickupStatus.CANCELLED],
+    [PickupStatus.ASSIGNED]: [PickupStatus.SCHEDULED, PickupStatus.ON_THE_WAY, PickupStatus.CANCELLED],
     [PickupStatus.ON_THE_WAY]: [PickupStatus.ARRIVED, PickupStatus.CANCELLED],
     [PickupStatus.ARRIVED]: [PickupStatus.VERIFIED, PickupStatus.FAILED, PickupStatus.CANCELLED],
     [PickupStatus.VERIFIED]: [PickupStatus.IN_PROGRESS, PickupStatus.FAILED],
@@ -81,6 +81,8 @@ export class PickupStateMachineService {
         if (actor.role !== UserRole.ADMIN && actor.role !== 'SYSTEM') {
           throw new ForbiddenException('Only system or admin can schedule pickups');
         }
+        if (fromStatus === PickupStatus.ASSIGNED && (actor.role !== UserRole.ADMIN || !ctx.reason?.trim())) throw new ForbiddenException('Only an admin can remove an assignment with a reason');
+        if (fromStatus === PickupStatus.ASSIGNED && pickup.assignment) throw new BadRequestException('Clear the assignment before returning a pickup to the queue');
         break;
 
       case PickupStatus.ASSIGNED:
@@ -98,10 +100,8 @@ export class PickupStateMachineService {
         if (actor.role !== UserRole.EMPLOYEE && actor.role !== 'SYSTEM') {
           throw new ForbiddenException('Only the assigned employee can perform this field action');
         }
-        if (pickup.assignment?.employeeProfileId && payload?.employeeProfileId) {
-          if (pickup.assignment.employeeProfileId.toString() !== payload.employeeProfileId.toString()) {
-            throw new ForbiddenException('Only the assigned employee for this pickup can take action');
-          }
+        if (actor.role === UserRole.EMPLOYEE && (!pickup.assignment?.employeeProfileId || !payload?.employeeProfileId || pickup.assignment.employeeProfileId.toString() !== payload.employeeProfileId.toString())) {
+          throw new ForbiddenException('Only the assigned employee for this pickup can take action');
         }
         break;
 
@@ -110,6 +110,9 @@ export class PickupStateMachineService {
       case PickupStatus.COMPLETED:
         if (actor.role !== UserRole.EMPLOYEE && actor.role !== 'SYSTEM') {
           throw new ForbiddenException('Only the assigned employee or system can complete the pickup');
+        }
+        if (actor.role === UserRole.EMPLOYEE && (!pickup.assignment?.employeeProfileId || !payload?.employeeProfileId || pickup.assignment.employeeProfileId.toString() !== payload.employeeProfileId.toString())) {
+          throw new ForbiddenException('Only the assigned employee for this pickup can take action');
         }
         break;
 
@@ -189,7 +192,7 @@ export class PickupStateMachineService {
       },
       payload: { ...payload, reason },
     };
-    if (session) await this.eventModel.create([eventRow], { session });
+    if (session) await this.eventModel.create([eventRow], { session, ordered: true });
     else await this.eventModel.create(eventRow);
 
     this.logger.log(
@@ -205,6 +208,7 @@ export class PickupStateMachineService {
         toStatus,
         actorRole: actor.role,
         reason: reason || null,
+        ...(toStatus === PickupStatus.SETTLED && payload?.payoutStatus ? { payoutStatus: payload.payoutStatus } : {}),
       };
       if (session) await this.outboxService.createEvent('pickup.status_changed', outboxPayload, session);
       else await this.outboxService.createEvent('pickup.status_changed', outboxPayload);

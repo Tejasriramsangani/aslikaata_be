@@ -16,6 +16,9 @@ export class InvoiceLineItem {
   @Prop({ type: String, required: true })
   productName: string;
 
+  @Prop({ type: String, default: null })
+  subcategoryId?: string | null;
+
   @Prop({ type: Number, required: true })
   grossWeightGrams: number;
 
@@ -27,6 +30,18 @@ export class InvoiceLineItem {
 
   @Prop({ type: Number, required: true })
   ratePerKgSnapshot: number; // in integer paise
+
+  @Prop({ type: String, enum: ['KG', 'PIECE'], default: 'KG' })
+  unit?: 'KG' | 'PIECE';
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  pieceCount?: number;
+
+  @Prop({ type: Number, default: null })
+  appliedUnitRatePaise?: number | null;
+
+  @Prop({ type: String, default: 'FIXED_PER_KG' })
+  pricingModel?: string;
 
   @Prop({ type: Number, required: true })
   amount: number; // in integer paise

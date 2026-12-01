@@ -18,7 +18,7 @@ const pickupFixture = () => ({ _id: ids.pickup, customerId: ids.customer, pickup
   scheduledDate: '2026-11-10', timeSlotSnapshot: { displayLabel: '10 AM - 12 PM' },
   assignment: { employeeProfileId: ids.employee, employeeName: 'Test Partner', assignedAt: new Date('2026-11-09T10:00:00Z') },
   totals: { netWeightGrams: 12500, totalAmount: 25050 } });
-const settlementFixture = () => ({ status: 'COMPLETED', type: 'CASH', amount: 25050 });
+const settlementFixture = () => ({ status: 'COMPLETED', type: 'CASH', amount: 25050, payoutStatus: 'CONFIRMED' });
 function fixture(overrides: Record<string, string> = {}) {
   const rows = new Map<string, any>(), pickup = pickupFixture();
   const jobs = {
@@ -132,9 +132,10 @@ describe('persisted lifecycle mapping', () => {
   });
   it('requires completed collection AND matching successful cash/UPI payment; donation is not paid', () => {
     const pickup = { ...pickupFixture(), status: 'COMPLETED' }, settlement = settlementFixture();
-    expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', pickup, 'Name', settlement)).toEqual(['Name', pickup.pickupCode, '12.500', '250.50', 'CASH']);
-    for (const patch of [{ status: 'PENDING' }, { status: 'FAILED' }, { type: 'DONATE' }, { amount: 1 }, { amount: -1 }])
+    expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', pickup, 'Name', { ...settlement, payoutStatus: 'CONFIRMED' })).toEqual(['Name', pickup.pickupCode, '12.500', '250.50', 'CASH']);
+    for (const patch of [{ status: 'PENDING' }, { status: 'FAILED' }, { type: 'DONATE' }, { amount: 1 }, { amount: -1 }, { payoutStatus: 'PENDING_CONFIRMATION' }])
       expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', pickup, 'Name', { ...settlement, ...patch })).toBeNull();
+    expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', pickup, 'Name', { ...settlement, payoutStatus: null })).toBeNull();
     expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', { ...pickup, status: 'SETTLED' }, 'Name', settlement)).toBeNull();
     expect(whatsappVariables('PICKUP_COMPLETED_PAYMENT', pickup, '', settlement)).toBeNull();
   });

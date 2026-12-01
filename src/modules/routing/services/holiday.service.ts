@@ -22,6 +22,7 @@ export class HolidayService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (process.env.SKIP_STARTUP_SEEDING === 'true') return;
     const count = await this.holidayModel.countDocuments();
     if (count === 0) {
       this.logger.log('Seeding initial operations holidays into MongoDB...');

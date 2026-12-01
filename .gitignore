@@ -11,6 +11,8 @@
 .env
 .env.*
 !.env.example
+!.env.e2e.example
+!.env.production.example
 
 # Logs
 logs
@@ -30,3 +32,7 @@ lerna-debug.log*
 # OS & Editor files
 .DS_Store
 Thumbs.db
+
+# Separate local integration build
+.integration-dist/
+.pricing-qa/

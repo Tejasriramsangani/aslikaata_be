@@ -22,8 +22,17 @@ export interface TextTemplate {
   correlationId?: string;
 }
 
+export interface OtpDeliveryContext {
+  communicationPurpose?: string;
+  templateId?: string;
+  externalTemplateRef?: string | null;
+  authorizationId?: string;
+  expiresAt?: Date;
+  variables?: Record<string, string>;
+}
+
 export interface ISmsService {
-  sendOtp(mobile: string, otp: string, purpose: string): Promise<boolean>;
+  sendOtp(mobile: string, otp: string, purpose: string, context?: OtpDeliveryContext): Promise<boolean>;
   /** Plain transactional text (e.g. "your request was approved"). Best effort. */
   sendText(mobile: string, message: string, template?: TextTemplate): Promise<boolean>;
   sendTemplate?(mobile: string, template: TextTemplate): Promise<WhatsAppDeliveryResult>;

@@ -57,6 +57,12 @@ export class CustomerProfile {
 
   @Prop({ type: SavedLocationSchema, default: null })
   lastLocation?: SavedLocation | null;
+
+  @Prop({ type: String, enum: ['CASH', 'UPI', 'DONATE'], default: 'CASH' })
+  preferredPaymentMethod: 'CASH' | 'UPI' | 'DONATE';
+
+  @Prop({ type: String, default: null })
+  preferredUpiId?: string | null;
 }
 
 export const CustomerProfileSchema = SchemaFactory.createForClass(CustomerProfile);

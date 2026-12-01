@@ -11,6 +11,7 @@ export class AppController {
       service: 'ASLI KAATA Backend Engine',
       uptimeSeconds: process.uptime(),
       timestamp: new Date().toISOString(),
+      ...(process.env.E2E_BROWSER_TESTS === 'true' ? { testIsolation: { confirmed: process.env.E2E_ISOLATION_CONFIRMED === 'true', database: process.env.E2E_DATABASE_NAME } } : {}),
     };
   }
 

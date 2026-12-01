@@ -17,6 +17,9 @@ import { Fast2SmsService } from './sms/fast2sms.service.js';
 import { Fast2SmsWhatsappService } from './sms/fast2sms-whatsapp.service.js';
 import { SMS_SERVICE } from './sms/sms.interface.js';
 import { MockSmsService } from './sms/mock-sms.service.js';
+import { Division, DivisionSchema } from '../routing/schemas/division.schema.js';
+import { AuditLog, AuditLogSchema } from '../../common/audit/audit-log.schema.js';
+import { DatabaseModule } from '../../common/database/database.module.js';
 
 @Module({
   imports: [
@@ -26,7 +29,10 @@ import { MockSmsService } from './sms/mock-sms.service.js';
       { name: OtpChallenge.name, schema: OtpChallengeSchema },
       { name: AdminCredential.name, schema: AdminCredentialSchema },
       { name: EmployeeProfile.name, schema: EmployeeProfileSchema },
+      { name: Division.name, schema: DivisionSchema },
+      { name: AuditLog.name, schema: AuditLogSchema },
     ]),
+    DatabaseModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.register({}),
   ],

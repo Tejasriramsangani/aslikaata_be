@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Pickup, PickupDocument } from '../../pickups/schemas/pickup.schema.js';
@@ -8,6 +8,8 @@ import { EmployeeProfile, EmployeeProfileDocument, EmployeeStatus } from '../../
 import { EmployeeDocument, EmployeeDocumentDocument, DocumentStatus } from '../../employees/schemas/employee-document.schema.js';
 import { AppSettingsService } from './app-settings.service.js';
 import { RealtimeGateway } from '../../realtime/realtime.gateway.js';
+
+const automaticAssignmentTransactionReady = (): boolean => false;
 
 @Injectable()
 export class BulkAutoAssignService {
@@ -30,6 +32,7 @@ export class BulkAutoAssignService {
    * Attempts instant auto-assignment of a BULK pickup to the nearest qualified employee.
    */
   async tryAutoAssign(pickup: PickupDocument): Promise<{ assigned: boolean; employee?: EmployeeProfileDocument }> {
+    if (!automaticAssignmentTransactionReady()) throw new ServiceUnavailableException('Automatic assignment is unavailable until transactional safety is implemented.');
     const rules = await this.appSettingsService.getOrderRules();
     const maxPickupsPerSlot = rules.maxPickupsPerEmployeeSlot;
 

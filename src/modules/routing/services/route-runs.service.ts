@@ -1,13 +1,77 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, isValidObjectId } from 'mongoose';
 import { RouteRun, RouteRunDocument, RouteRunStatus } from '../schemas/route-run.schema.js';
 import { RouteSchedule, RouteScheduleDocument } from '../schemas/route-schedule.schema.js';
-import { Vehicle, VehicleDocument } from '../schemas/vehicle.schema.js';
+import { Vehicle, VehicleDocument, VehicleStatus } from '../schemas/vehicle.schema.js';
 import { HolidayService } from './holiday.service.js';
 import { Pickup, PickupDocument } from '../../pickups/schemas/pickup.schema.js';
 import { PickupEvent, PickupEventDocument } from '../../pickups/schemas/pickup-event.schema.js';
 import { PickupStatus } from '../../pickups/schemas/pickup-status.enum.js';
+import { EmployeeProfile, EmployeeProfileDocument } from '../../employees/schemas/employee-profile.schema.js';
+import { User, UserDocument } from '../../identity/schemas/user.schema.js';
+
+const EMPLOYEE_ACTIVE_STATUSES = [
+  PickupStatus.ASSIGNED,
+  PickupStatus.ON_THE_WAY,
+  PickupStatus.ARRIVED,
+  PickupStatus.VERIFIED,
+  PickupStatus.IN_PROGRESS,
+  PickupStatus.MEASURED,
+  PickupStatus.SUMMARY_READY,
+  PickupStatus.CUSTOMER_CONFIRMED,
+  PickupStatus.PAYMENT_PENDING,
+  PickupStatus.SETTLED,
+  PickupStatus.OTP_VERIFIED,
+  PickupStatus.INVOICED,
+];
+const EMPLOYEE_DAY_LOAD_STATUSES = [...EMPLOYEE_ACTIVE_STATUSES, PickupStatus.COMPLETED];
+const EMPLOYEE_IN_PROGRESS_STATUSES = EMPLOYEE_ACTIVE_STATUSES.filter((status) => status !== PickupStatus.ASSIGNED);
+
+function getStageLabel(status: string): string {
+  switch (status) {
+    case PickupStatus.ASSIGNED:
+      return 'Planned';
+    case PickupStatus.ON_THE_WAY:
+      return 'En Route';
+    case PickupStatus.ARRIVED:
+      return 'At Doorstep';
+    case PickupStatus.VERIFIED:
+      return 'QR Verified';
+    case PickupStatus.IN_PROGRESS:
+    case PickupStatus.MEASURED:
+    case PickupStatus.SUMMARY_READY:
+    case PickupStatus.CUSTOMER_CONFIRMED:
+    case PickupStatus.PAYMENT_PENDING:
+    case PickupStatus.SETTLED:
+      return 'Collection in Progress';
+    case PickupStatus.COMPLETED:
+      return 'Completed';
+    case PickupStatus.CANCELLED:
+    case PickupStatus.FAILED:
+      return 'Cancelled';
+    default:
+      return status.replaceAll('_', ' ');
+  }
+}
+
+function makeDirectionsUrl(lat?: number, lng?: number, addressText?: string): string {
+  const hasPin = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && Math.abs(lat!) <= 90 && Math.abs(lng!) <= 180;
+  const destination = hasPin ? `${lat},${lng}` : encodeURIComponent(addressText || '');
+  return `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
+}
+
+function makeMapUrl(lat?: number, lng?: number, addressText?: string): string {
+  const hasPin = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0) && Math.abs(lat!) <= 90 && Math.abs(lng!) <= 180;
+  const query = hasPin ? `${lat},${lng}` : encodeURIComponent(addressText || '');
+  return `https://www.google.com/maps/search/?api=1&query=${query}`;
+}
+
+const routeFinalizationTransactionReady = (): boolean => false;
+
+export function isVehicleOperationalForDispatch(status: VehicleStatus | string | undefined): boolean {
+  return status === VehicleStatus.ACTIVE;
+}
 
 @Injectable()
 export class RouteRunsService {
@@ -25,6 +89,10 @@ export class RouteRunsService {
     @InjectModel(PickupEvent.name)
     private readonly eventModel: Model<PickupEventDocument>,
     private readonly holidayService: HolidayService,
+    @Optional() @InjectModel(EmployeeProfile.name)
+    private readonly employeeProfileModel?: Model<EmployeeProfileDocument>,
+    @Optional() @InjectModel(User.name)
+    private readonly userModel?: Model<UserDocument>,
   ) {}
 
   /**
@@ -173,6 +241,7 @@ export class RouteRunsService {
    * Fixes employee & vehicle, transitions attached pickups from SCHEDULED to ASSIGNED.
    */
   async finalizeRunsForDate(date: string): Promise<{ finalizedRuns: number; assignedPickups: number }> {
+    if (!routeFinalizationTransactionReady()) throw new ServiceUnavailableException('Route finalization is unavailable until transactional safety is implemented.');
     const runs = await this.routeRunModel.find({
       date,
       status: RouteRunStatus.PLANNED,
@@ -316,5 +385,308 @@ export class RouteRunsService {
 
     await run.save();
     return run;
+  }
+
+  /**
+   * Employee Daily Route Plan (Phase P4)
+   * Retrieves an employee's assigned pickups in a practical, scheduled daily route sequence
+   * with vehicle info, cumulative weight, slot windows, GPS coordinates and navigation links.
+   */
+  async getEmployeeDailyRoute(employeeProfileId: string, date: string) {
+    if (!isValidObjectId(employeeProfileId)) {
+      throw new BadRequestException('Invalid employee profile ID.');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new BadRequestException('Date must be in YYYY-MM-DD format.');
+    }
+
+    const employee = this.employeeProfileModel
+      ? await this.employeeProfileModel.findById(employeeProfileId).lean()
+      : null;
+    if (!employee) {
+      throw new NotFoundException('Employee profile not found.');
+    }
+
+    const user = this.userModel ? await this.userModel.findById(employee.userId).lean() : null;
+
+    const pickups = await this.pickupModel
+      .find({
+        'assignment.employeeProfileId': employeeProfileId,
+        scheduledDate: date,
+        status: { $in: EMPLOYEE_DAY_LOAD_STATUSES },
+      })
+      .populate('categories')
+      .lean();
+
+    // Chronological / stopSequence sorting
+    pickups.sort((a: any, b: any) => {
+      if (typeof a.stopSequence === 'number' && typeof b.stopSequence === 'number') {
+        return a.stopSequence - b.stopSequence;
+      }
+      if (typeof a.stopSequence === 'number') return -1;
+      if (typeof b.stopSequence === 'number') return 1;
+      const startA = a.timeSlotSnapshot?.startTime || '00:00';
+      const startB = b.timeSlotSnapshot?.startTime || '00:00';
+      if (startA !== startB) return startA.localeCompare(startB);
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+
+    // Determine assigned vehicle
+    const vehicleReg = pickups[0]?.assignment?.vehicleNumber || employee.vehicleNumber;
+    let vehicle = vehicleReg
+      ? await this.vehicleModel.findOne({ registrationNumber: vehicleReg }).lean()
+      : null;
+    if (!vehicle) {
+      vehicle = await this.vehicleModel.findOne({ defaultEmployeeId: employeeProfileId }).lean();
+    }
+    const vehicleCapacityKg = vehicle?.capacityKg || 500;
+
+    let completedStops = 0;
+    let inProgressStops = 0;
+    let pendingStops = 0;
+    let totalEstimatedWeightKg = 0;
+
+    const slotCounts = new Map<string, number>();
+
+    const stops = pickups.map((p: any, index: number) => {
+      const stopNumber = p.stopSequence || index + 1;
+      const status = p.status;
+      if (status === PickupStatus.COMPLETED) {
+        completedStops++;
+      } else if (EMPLOYEE_IN_PROGRESS_STATUSES.includes(status)) {
+        inProgressStops++;
+      } else {
+        pendingStops++;
+      }
+
+      const estMaxGrams = p.estimatedWeightSnapshot?.maxGrams || 20000;
+      const weightKg = estMaxGrams / 1000;
+      totalEstimatedWeightKg += weightKg;
+
+      const slotId = p.timeSlotId || 'unspecified';
+      slotCounts.set(slotId, (slotCounts.get(slotId) || 0) + 1);
+
+      const coords = p.addressSnapshot?.location?.coordinates;
+      const hasCoords =
+        Array.isArray(coords) &&
+        coords.length >= 2 &&
+        Number.isFinite(coords[0]) &&
+        Number.isFinite(coords[1]) &&
+        !(coords[0] === 0 && coords[1] === 0);
+
+      const addressText = [
+        p.addressSnapshot?.houseNumber,
+        p.addressSnapshot?.line1,
+        p.addressSnapshot?.line2,
+        p.addressSnapshot?.city,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const lat = hasCoords ? coords[1] : undefined;
+      const lng = hasCoords ? coords[0] : undefined;
+
+      return {
+        stopNumber,
+        pickupId: String(p._id),
+        pickupCode: p.pickupCode,
+        status: p.status,
+        stageLabel: getStageLabel(p.status),
+        customerName: p.customerName || p.addressSnapshot?.name || 'Customer',
+        customerPhone: p.customerPhone || '—',
+        address: addressText || '—',
+        pincode: p.addressSnapshot?.pincode || '—',
+        landmark: p.addressSnapshot?.landmark || null,
+        coordinates: hasCoords ? { lat, lng } : null,
+        hasCoordinates: hasCoords,
+        timeSlot: p.timeSlotSnapshot?.displayLabel || '—',
+        timeSlotId: p.timeSlotId,
+        estimatedWeightKg: weightKg,
+        estimatedWeightLabel: p.estimatedWeightSnapshot?.displayLabel || `${weightKg} kg`,
+        categories: Array.isArray(p.categories)
+          ? p.categories.map((c: any) => (typeof c === 'string' ? c : c?.name || '—'))
+          : [],
+        directionsUrl: makeDirectionsUrl(lat, lng, addressText),
+        mapUrl: makeMapUrl(lat, lng, addressText),
+      };
+    });
+
+    const conflicts: string[] = [];
+    for (const [sId, count] of slotCounts.entries()) {
+      if (count >= 2 && sId !== 'unspecified') {
+        conflicts.push(`Slot has ${count} stops scheduled`);
+      }
+    }
+
+    const capacityUtilizationPercent =
+      vehicleCapacityKg > 0
+        ? Math.min(100, Math.round((totalEstimatedWeightKg / vehicleCapacityKg) * 100))
+        : 0;
+
+    return {
+      date,
+      employee: {
+        id: String(employee._id),
+        name: employee.fullName,
+        code: employee.employeeCode,
+        phone: user?.mobile || '',
+        onDuty: Boolean(employee.onDuty),
+        status: employee.status,
+      },
+      vehicle: vehicle
+        ? {
+            id: String(vehicle._id),
+            name: vehicle.name || vehicle.vehicleType,
+            registrationNumber: vehicle.registrationNumber,
+            vehicleType: vehicle.vehicleType,
+            capacityKg: vehicle.capacityKg,
+            maxStops: vehicle.maxStops,
+          }
+        : null,
+      summary: {
+        totalStops: pickups.length,
+        completedStops,
+        inProgressStops,
+        pendingStops,
+        totalEstimatedWeightKg: Math.round(totalEstimatedWeightKg * 10) / 10,
+        vehicleCapacityKg,
+        capacityUtilizationPercent,
+      },
+      stops,
+      conflicts,
+    };
+  }
+
+  /**
+   * Reorder Employee Daily Route Sequence (Phase P4)
+   * Updates stopSequence on non-terminal pickups for an employee on a given operational date,
+   * preserving immutable audit history in pickupEventModel.
+   */
+  async updateEmployeeRouteSequence(
+    employeeProfileId: string,
+    date: string,
+    pickupIds: string[],
+    adminUserId?: string,
+    reason?: string,
+  ) {
+    if (!isValidObjectId(employeeProfileId)) throw new BadRequestException('Invalid employee profile ID.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('Date must be in YYYY-MM-DD format.');
+    if (!Array.isArray(pickupIds) || pickupIds.length === 0) {
+      throw new BadRequestException('At least one pickup ID is required to reorder.');
+    }
+
+    const pickups = await this.pickupModel
+      .find({
+        _id: { $in: pickupIds },
+        'assignment.employeeProfileId': employeeProfileId,
+        scheduledDate: date,
+      })
+      .lean();
+
+    if (pickups.length !== pickupIds.length) {
+      throw new BadRequestException('One or more pickups do not belong to this employee on this date.');
+    }
+
+    for (const p of pickups) {
+      if ([PickupStatus.COMPLETED, PickupStatus.CANCELLED, PickupStatus.FAILED].includes(p.status)) {
+        throw new BadRequestException(`Cannot reorder pickup ${p.pickupCode} in terminal status ${p.status}.`);
+      }
+    }
+
+    const updates = pickupIds.map((id, index) =>
+      this.pickupModel.updateOne({ _id: id }, { $set: { stopSequence: index + 1 } }),
+    );
+    await Promise.all(updates);
+
+    if (this.eventModel) {
+      await this.eventModel.create({
+        pickupId: pickupIds[0],
+        eventType: 'ROUTE_SEQUENCE_REORDERED',
+        actor: { userId: adminUserId, role: 'ADMIN', name: 'Operations Dispatcher' },
+        payload: {
+          employeeProfileId,
+          date,
+          pickupIds,
+          reason: reason || 'Manual route resequencing by dispatcher',
+        },
+      });
+    }
+
+    return {
+      success: true,
+      updatedCount: pickupIds.length,
+      date,
+      employeeProfileId,
+    };
+  }
+
+  /**
+   * Fleet & Vehicle Coordination Summary (Phase P4)
+   * Summarizes all registered vehicles with current assignments, payload capacity,
+   * utilization percentage and operational status for the date.
+   */
+  async getFleetSummary(date: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new BadRequestException('Date must be in YYYY-MM-DD format.');
+    }
+
+    const vehicles = await this.vehicleModel.find().lean();
+    const pickupsOnDate = await this.pickupModel
+      .find({
+        scheduledDate: date,
+        status: { $in: EMPLOYEE_DAY_LOAD_STATUSES },
+      })
+      .select('pickupCode status estimatedWeightSnapshot assignment')
+      .lean();
+
+    const fleet = vehicles.map((v: any) => {
+      const reg = v.registrationNumber;
+      const assignedPickups = pickupsOnDate.filter(
+        (p: any) => p.assignment?.vehicleNumber === reg,
+      );
+
+      let totalKg = 0;
+      for (const p of assignedPickups) {
+        const estMax = p.estimatedWeightSnapshot?.maxGrams || 20000;
+        totalKg += estMax / 1000;
+      }
+      totalKg = Math.round(totalKg * 10) / 10;
+
+      const capacityKg = v.capacityKg || 500;
+      const utilizationPercent = Math.round((totalKg / capacityKg) * 100);
+
+      let status = 'AVAILABLE';
+      if (utilizationPercent > 100 || assignedPickups.length > v.maxStops) {
+        status = 'OVERLOADED';
+      } else if (assignedPickups.length > 0) {
+        status = 'ACTIVE';
+      }
+
+      const assignedEmployeeName = assignedPickups[0]?.assignment?.employeeName || null;
+
+      return {
+        id: String(v._id),
+        name: v.name || v.vehicleType,
+        registrationNumber: v.registrationNumber,
+        vehicleType: v.vehicleType,
+        registryStatus: v.status,
+        operationallyAvailable: isVehicleOperationalForDispatch(v.status),
+        divisionId: v.divisionId ? String(v.divisionId) : null,
+        capacityKg,
+        maxStops: v.maxStops,
+        assignedStops: assignedPickups.length,
+        totalEstimatedKg: totalKg,
+        utilizationPercent,
+        status,
+        assignedEmployeeName,
+      };
+    });
+
+    return {
+      date,
+      totalVehicles: vehicles.length,
+      activeVehicles: fleet.filter((f) => f.status !== 'AVAILABLE').length,
+      vehicles: fleet,
+    };
   }
 }

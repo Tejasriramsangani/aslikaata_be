@@ -8,7 +8,7 @@ import { OutboxEvent, OutboxEventDocument, OutboxStatus } from '../../common/out
 import { Pickup, PickupDocument } from '../pickups/schemas/pickup.schema.js';
 import { User, UserDocument } from '../identity/schemas/user.schema.js';
 import { CustomerProfile, CustomerProfileDocument } from '../customers/schemas/customer-profile.schema.js';
-import { Settlement, SettlementDocument, SettlementStatus } from '../settlements/schemas/settlement.schema.js';
+import { PayoutStatus, Settlement, SettlementDocument, SettlementStatus } from '../settlements/schemas/settlement.schema.js';
 import { UserRole } from '../../common/decorators/roles.decorator.js';
 import { SMS_SERVICE } from '../identity/sms/sms.interface.js';
 import type { ISmsService, WhatsAppDeliveryResult } from '../identity/sms/sms.interface.js';
@@ -65,7 +65,7 @@ export class WhatsappNotificationsService implements OnModuleInit {
         // Do not reserve the paid-notice key while collection/payment is still pending.
         // A later completion/settlement event must remain able to create that notice.
         if (key === 'PICKUP_COMPLETED_PAYMENT' && (pickup.status !== 'COMPLETED' ||
-            !await this.settlements.findOne({ pickupId: String(pickup._id), status: SettlementStatus.COMPLETED }))) continue;
+            !await this.settlements.findOne({ pickupId: String(pickup._id), status: SettlementStatus.COMPLETED, payoutStatus: PayoutStatus.CONFIRMED }))) continue;
         if (key === 'PICKUP_CANCELLED' && pickup.status !== 'CANCELLED') continue;
         if (['PICKUP_REQUEST_RECEIVED', 'PICKUP_CONFIRMED', 'EMPLOYEE_ASSIGNED'].includes(key) &&
             ['CANCELLED', 'FAILED', 'COMPLETED'].includes(pickup.status)) continue;
