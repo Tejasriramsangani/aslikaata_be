@@ -17,6 +17,7 @@ import { PaymentInstruction, type PaymentInstructionDocument } from '../../payme
 import { EmployeeDocument, EmployeeDocumentDocument, DocumentStatus } from '../../employees/schemas/employee-document.schema.js';
 import { User, UserDocument, UserStatus } from '../../identity/schemas/user.schema.js';
 import { maxPickupsPerEmployeePerDay } from '../../../common/utils/capacity.util.js';
+import { formatTimeSlotLabel, parseTimeToMinutes } from '../../../common/utils/time-slot-format.util.js';
 
 const EMPLOYEE_ACTIVE_STATUSES = [
   PickupStatus.ASSIGNED,
@@ -128,7 +129,7 @@ export class AvailabilityService {
       this.settingsService.getWorkingDays(),
       this.holidayService.isHoliday(date),
       this.settingsService.getOrderRules(),
-      this.timeSlotModel.find({ isActive: true }).sort({ startTime: 1 }).lean(),
+      this.timeSlotModel.find({ isActive: true, isArchived: { $ne: true } }).sort({ startMinutes: 1, startTime: 1, endMinutes: 1, _id: 1 }).lean(),
       this.pickupModel.find({ ...employeeFilter, scheduledDate: date, status: { $in: EMPLOYEE_DAY_LOAD_STATUSES }, ...exclusion }).select('pickupCode status scheduledDate timeSlotId timeSlotSnapshot addressSnapshot.city assignment.assignedAt').sort({ 'timeSlotSnapshot.startTime': 1, _id: 1 }).lean(),
       this.pickupModel.find({ scheduledDate: date, status: { $nin: [PickupStatus.CANCELLED, PickupStatus.FAILED] }, ...exclusion }).select('timeSlotId').lean(),
       this.pickupModel.countDocuments({ ...employeeFilter, status: { $in: EMPLOYEE_ACTIVE_STATUSES } }),
@@ -234,34 +235,74 @@ export class AvailabilityService {
     const todayParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
     const part = (type: string) => todayParts.find((item) => item.type === type)?.value;
     const today = new Date(`${part('year')}-${part('month')}-${part('day')}T00:00:00.000Z`);
-    const dates: NonNullable<AvailabilityResponse['slotsMode']>['dates'] = [];
-    const workingDays = await this.settingsService.getWorkingDays();
-    const division = await this.divisionService.findDivisionForAddress({ pincode: address.pincode, location: address.location });
+    const [workingDays, division, allSlots] = await Promise.all([
+      this.settingsService.getWorkingDays(),
+      this.divisionService.findDivisionForAddress({ pincode: address.pincode, location: address.location }),
+      this.timeSlotModel.find({ isActive: true, isArchived: { $ne: true } }).sort({ startMinutes: 1, startTime: 1, endMinutes: 1, _id: 1 }),
+    ]);
+    allSlots.sort((a, b) =>
+      (parseTimeToMinutes(a.startTime) ?? Number.MAX_SAFE_INTEGER) - (parseTimeToMinutes(b.startTime) ?? Number.MAX_SAFE_INTEGER) ||
+      (parseTimeToMinutes(a.endTime) ?? Number.MAX_SAFE_INTEGER) - (parseTimeToMinutes(b.endTime) ?? Number.MAX_SAFE_INTEGER) ||
+      String(a._id).localeCompare(String(b._id)),
+    );
 
+    const candidateDates: Array<{ iso: string; label: string; dayNum: number; monthStr: string; weekday: string }> = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(today);
       d.setUTCDate(today.getUTCDate() + i);
-      const iso = d.toISOString().split('T')[0];
       const weekdayNumber = d.getUTCDay() || 7;
-      if (!workingDays.includes(weekdayNumber) || await this.holidayService.isHoliday(iso, undefined, division?._id?.toString())) continue;
+      if (!workingDays.includes(weekdayNumber)) continue;
+
+      const iso = d.toISOString().split('T')[0];
       const weekday = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
       const dayNum = d.getUTCDate();
       const monthStr = d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
       const label = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : weekday;
-
-      dates.push({ iso, label, dayNum, monthStr, weekday });
+      candidateDates.push({ iso, label, dayNum, monthStr, weekday });
     }
 
-    const allSlots = await this.timeSlotModel.find({ isActive: true }).sort({ startTime: 1 });
+    const holidayDates = await this.holidayService.getHolidayDates(
+      candidateDates.map((date) => date.iso),
+      undefined,
+      division?._id?.toString(),
+    );
+    const dates = candidateDates.filter((date) => !holidayDates.has(date.iso));
 
     const slotsByDate: NonNullable<AvailabilityResponse['slotsMode']>['slotsByDate'] = {};
-    await Promise.all(dates.map(async (date) => {
-      slotsByDate[date.iso] = await Promise.all(allSlots.map(async (slot) => {
-        const count = await this.pickupModel.countDocuments({ scheduledDate: date.iso, timeSlotId: slot._id.toString(), status: { $nin: [PickupStatus.CANCELLED, PickupStatus.FAILED] } });
-        const remaining = Math.max(0, slot.maxPickups - count);
-        return { id: slot._id.toString(), isAvailable: remaining > 0, remaining };
-      }));
-    }));
+    if (dates.length && allSlots.length) {
+      const dateIds = dates.map((date) => date.iso);
+      const slotIds = allSlots.map((slot) => slot._id.toString());
+      const groupedCounts = await this.pickupModel.aggregate<{
+        _id: { scheduledDate: string; timeSlotId: string };
+        count: number;
+      }>([
+        {
+          $match: {
+            scheduledDate: { $in: dateIds },
+            timeSlotId: { $in: slotIds },
+            status: { $nin: [PickupStatus.CANCELLED, PickupStatus.FAILED] },
+          },
+        },
+        {
+          $group: {
+            _id: { scheduledDate: '$scheduledDate', timeSlotId: '$timeSlotId' },
+            count: { $sum: 1 },
+          },
+        },
+      ]).exec();
+      const countByDateAndSlot = new Map(
+        groupedCounts.map((row) => [`${row._id.scheduledDate}\u0000${row._id.timeSlotId}`, row.count]),
+      );
+
+      for (const date of dates) {
+        slotsByDate[date.iso] = allSlots.map((slot) => {
+          const id = slot._id.toString();
+          const count = countByDateAndSlot.get(`${date.iso}\u0000${id}`) || 0;
+          const remaining = Math.max(0, slot.maxPickups - count);
+          return { id, isAvailable: remaining > 0, remaining };
+        });
+      }
+    }
     const formattedSlots = allSlots.map((s) => {
       const startHour = parseInt(s.startTime.split(':')[0], 10);
       let period: 'morning' | 'afternoon' | 'evening' = 'morning';
@@ -271,7 +312,7 @@ export class AvailabilityService {
       return {
         id: s._id.toString(),
         period,
-        displayLabel: s.displayLabel,
+        displayLabel: formatTimeSlotLabel(s.startTime, s.endTime),
         startTime: s.startTime,
         endTime: s.endTime,
         isAvailable: dates.some((date) => slotsByDate[date.iso]?.some((slot) => slot.id === s._id.toString() && slot.isAvailable)),

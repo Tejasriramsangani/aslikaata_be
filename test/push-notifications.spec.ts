@@ -13,6 +13,7 @@ vi.mock('firebase-admin/messaging', () => ({
 import { planNotifications, formatScheduledDate } from '../src/modules/notifications/notification-templates.js';
 import { PushService } from '../src/modules/notifications/push.service.js';
 import { NotificationsService } from '../src/modules/notifications/notifications.service.js';
+import { NotificationAudience } from '../src/modules/notifications/schemas/notification.schema.js';
 import { OutboxService } from '../src/modules/outbox/outbox.service.js';
 
 const OID = (n: number) => n.toString(16).padStart(24, '0');
@@ -22,7 +23,7 @@ describe('planNotifications (customer + employee account messages)', () => {
 
   it('tells the customer a picker is assigned, using the picker name', () => {
     const [n] = planNotifications('pickup.status_changed', { ...base, toStatus: 'ASSIGNED' }, { employeeName: 'Ravi' });
-    expect(n).toMatchObject({ userId: OID(2), type: 'PICKUP_ASSIGNED', title: 'Picker assigned' });
+    expect(n).toMatchObject({ userId: OID(2), audience: NotificationAudience.CUSTOMER, type: 'PICKUP_ASSIGNED', title: 'Picker assigned' });
     expect(n.body).toContain('Ravi');
     expect(n.body).toContain('AK-10245');
     expect(n.data).toMatchObject({ pickupId: OID(1), pickupCode: 'AK-10245' });
@@ -90,7 +91,7 @@ describe('planNotifications (customer + employee account messages)', () => {
 
   it('notifies employees about approval and rejected documents', () => {
     const [a] = planNotifications('employee.approved', { employeeUserId: OID(9) });
-    expect(a).toMatchObject({ userId: OID(9), type: 'ACCOUNT_APPROVED' });
+    expect(a).toMatchObject({ userId: OID(9), audience: NotificationAudience.EMPLOYEE, type: 'ACCOUNT_APPROVED' });
     const [b] = planNotifications('employee.document_rejected', { employeeUserId: OID(9), docType: 'DRIVING_LICENSE', rejectionReason: 'Blurry' });
     expect(b.body).toContain('driving license');
     expect(b.body).toContain('Blurry');
@@ -126,7 +127,7 @@ describe('PushService', () => {
   });
 
   it('registers a token by upsert so a re-login on the same phone takes it over', async () => {
-    await build().registerToken(OID(5), { token: 'abc', platform: 'ANDROID' as any });
+    await build().registerToken(OID(5), { token: 'abc', platform: 'ANDROID' as any }, NotificationAudience.CUSTOMER);
     expect(deviceModel.findOneAndUpdate).toHaveBeenCalledWith(
       { token: 'abc' },
       expect.objectContaining({ $set: expect.objectContaining({ userId: OID(5) }) }),
@@ -135,12 +136,12 @@ describe('PushService', () => {
   });
 
   it('only unregisters a token owned by the caller', async () => {
-    await build().unregisterToken(OID(5), 'abc');
-    expect(deviceModel.deleteOne).toHaveBeenCalledWith({ token: 'abc', userId: OID(5) });
+    await build().unregisterToken(OID(5), 'abc', NotificationAudience.EMPLOYEE);
+    expect(deviceModel.deleteOne).toHaveBeenCalledWith({ token: 'abc', userId: OID(5), audience: NotificationAudience.EMPLOYEE });
   });
 
   it('is a no-op (no throw, no DB read) when Firebase is not configured', async () => {
-    await build().sendToUser(OID(5), { title: 'a', body: 'b' });
+    await build().sendToUser(OID(5), NotificationAudience.CUSTOMER, { title: 'a', body: 'b' });
     expect(deviceModel.find).not.toHaveBeenCalled();
     expect(sendEachForMulticast).not.toHaveBeenCalled();
   });
@@ -151,44 +152,71 @@ describe('PushService', () => {
       responses: [{ success: true }, { success: false, error: { code: 'messaging/registration-token-not-registered' } }],
     });
     const svc = build({ FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'x' }) });
-    await svc.sendToUser(OID(5), { title: 'T', body: 'B', data: { pickupId: OID(1), n: 3, skip: undefined } });
+    await svc.sendToUser(OID(5), NotificationAudience.CUSTOMER, { title: 'T', body: 'B', data: { pickupId: OID(1), n: 3, skip: undefined } });
 
     const arg = sendEachForMulticast.mock.calls[0][0];
     expect(arg.tokens).toEqual(['t1', 't2']);
     expect(arg.data).toEqual({ pickupId: OID(1), n: '3' });
     expect(arg.android.notification.channelId).toBe('pickup_updates');
+    expect(deviceModel.find).toHaveBeenCalledWith({ userId: OID(5), audience: NotificationAudience.CUSTOMER });
     expect(deviceModel.deleteMany).toHaveBeenCalledWith({ token: { $in: ['t2'] } });
   });
 
   it('swallows FCM errors so callers never fail because of push', async () => {
     sendEachForMulticast.mockRejectedValue(new Error('network down'));
     const svc = build({ FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'x' }) });
-    await expect(svc.sendToUser(OID(5), { title: 'T', body: 'B' })).resolves.toBeUndefined();
+    await expect(svc.sendToUser(OID(5), NotificationAudience.EMPLOYEE, { title: 'T', body: 'B' })).resolves.toBeUndefined();
   });
 });
 
 describe('NotificationsService push hook', () => {
   it('stores, emits to sockets, then pushes with the notification id', async () => {
-    const created = { _id: { toString: () => 'nid' }, type: 'PICKUP_ARRIVED', title: 'T', body: 'B', data: {}, createdAt: new Date() };
+    const created = { _id: { toString: () => 'nid' }, audience: 'CUSTOMER', type: 'PICKUP_ARRIVED', title: 'T', body: 'B', data: {}, createdAt: new Date() };
     const model: any = { create: vi.fn(async () => created) };
-    const gateway: any = { emitToUser: vi.fn() };
+    const gateway: any = { emitToUser: vi.fn(), emitToEmployee: vi.fn() };
     const push: any = { sendToUser: vi.fn(async () => undefined) };
     const svc = new NotificationsService(model, gateway, push);
 
-    await svc.notify({ userId: OID(2), type: 'PICKUP_ARRIVED' as any, title: 'T', body: 'B', data: { pickupId: 'p' } });
+    await svc.notify({ userId: OID(2), audience: NotificationAudience.CUSTOMER, type: 'PICKUP_ARRIVED' as any, title: 'T', body: 'B', data: { pickupId: 'p' } });
 
     expect(gateway.emitToUser).toHaveBeenCalledWith(OID(2), 'notification.new', expect.any(Object));
-    expect(push.sendToUser).toHaveBeenCalledWith(OID(2), {
+    expect(push.sendToUser).toHaveBeenCalledWith(OID(2), NotificationAudience.CUSTOMER, {
       title: 'T',
       body: 'B',
-      data: { pickupId: 'p', notificationId: 'nid' },
+      data: { pickupId: 'p', audience: NotificationAudience.CUSTOMER, notificationId: 'nid' },
     });
+  });
+
+  it('routes employee inbox notifications only through the employee audience', async () => {
+    const created = { _id: { toString: () => 'eid' }, audience: NotificationAudience.EMPLOYEE, type: 'PICKUP_ASSIGNED', title: 'T', body: 'B', data: {}, createdAt: new Date() };
+    const model: any = { create: vi.fn(async () => created) };
+    const gateway: any = { emitToUser: vi.fn(), emitToEmployee: vi.fn() };
+    const push: any = { sendToUser: vi.fn(async () => undefined) };
+    const svc = new NotificationsService(model, gateway, push);
+
+    await svc.notify({ userId: OID(3), audience: NotificationAudience.EMPLOYEE, type: 'PICKUP_ASSIGNED' as any, title: 'T', body: 'B', data: { pickupId: 'p' } });
+
+    expect(model.create).toHaveBeenCalledWith(expect.objectContaining({ audience: NotificationAudience.EMPLOYEE }));
+    expect(gateway.emitToEmployee).toHaveBeenCalledWith(OID(3), 'notification.new', expect.objectContaining({ audience: NotificationAudience.EMPLOYEE }));
+    expect(gateway.emitToUser).not.toHaveBeenCalled();
+    expect(push.sendToUser).toHaveBeenCalledWith(OID(3), NotificationAudience.EMPLOYEE, expect.objectContaining({ data: expect.objectContaining({ audience: NotificationAudience.EMPLOYEE }) }));
+  });
+
+  it('scopes inbox reads and unread counts to the requested audience', async () => {
+    const model: any = {
+      find: vi.fn(() => ({ sort: () => ({ limit: async () => [] }) })),
+      countDocuments: vi.fn(async () => 0),
+    };
+    const svc = new NotificationsService(model, {} as any, {} as any);
+    await svc.list(OID(3), NotificationAudience.EMPLOYEE, { unreadOnly: true });
+    expect(model.find).toHaveBeenCalledWith({ userId: OID(3), audience: NotificationAudience.EMPLOYEE, readAt: null });
+    expect(model.countDocuments).toHaveBeenCalledWith({ userId: OID(3), audience: NotificationAudience.EMPLOYEE, readAt: null });
   });
 });
 
 describe('OutboxService customer notifications', () => {
   const build = (pickup: any = null) => {
-    const notify = vi.fn(async () => ({}));
+    const notify = vi.fn(async (..._args: any[]) => ({}));
     const service = new OutboxService(
       {} as any,
       { emitToPickup: vi.fn(), emitToAdminDashboard: vi.fn(), emitToUser: vi.fn(), emitToEmployee: vi.fn() } as any,
@@ -213,6 +241,30 @@ describe('OutboxService customer notifications', () => {
     const { service, notify } = build();
     await (service as any).dispatchEvent('pickup.assigned', { pickupId: OID(1), customerId: OID(2), employeeUserId: OID(3) });
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('sends an actionable employee message after customer pickup verification', async () => {
+    const pickup = { _id: { toString: () => OID(1) }, assignment: { employeeProfileId: OID(4) }, timeSlotSnapshot: { displayLabel: '10 AM - 12 PM' } };
+    const { service, notify } = build(pickup);
+    (service as any).employeeProfileModel.findById.mockResolvedValue({ userId: OID(3) });
+    await (service as any).dispatchEvent('pickup.status_changed', { pickupId: OID(1), pickupCode: 'AK-1', toStatus: 'VERIFIED' });
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      userId: OID(3), audience: NotificationAudience.EMPLOYEE, type: 'PICKUP_CUSTOMER_VERIFIED',
+      body: expect.stringMatching(/begin collection/i),
+    }));
+    expect(notify.mock.calls[0][0].body).not.toMatch(/show (your|the customer's) qr|share.*otp/i);
+  });
+
+  it('routes authoritative payout updates to the assigned employee with operational wording', async () => {
+    const pickup = { _id: { toString: () => OID(1) }, pickupCode: 'AK-1', assignment: { employeeProfileId: OID(4) } };
+    const { service, notify } = build(pickup);
+    (service as any).employeeProfileModel.findById.mockResolvedValue({ userId: OID(3) });
+    await (service as any).dispatchEvent('payment.payout.confirmed', { pickupId: OID(1), pickupCode: 'AK-1' });
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      userId: OID(3), audience: NotificationAudience.EMPLOYEE, type: 'PICKUP_PAYMENT_UPDATED',
+      body: expect.stringMatching(/refresh the pickup/i),
+    }));
+    expect(notify.mock.calls[0][0].body).not.toMatch(/show.*qr|share.*otp/i);
   });
 
   it('sends the postponed notification for an admin reschedule', async () => {

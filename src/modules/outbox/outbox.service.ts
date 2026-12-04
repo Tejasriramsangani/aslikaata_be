@@ -8,7 +8,7 @@ import { Pickup, PickupDocument } from '../pickups/schemas/pickup.schema.js';
 import { PickupStatus } from '../pickups/schemas/pickup-status.enum.js';
 import { EmployeeProfile, EmployeeProfileDocument } from '../employees/schemas/employee-profile.schema.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { NotificationType } from '../notifications/schemas/notification.schema.js';
+import { NotificationAudience, NotificationType } from '../notifications/schemas/notification.schema.js';
 import { planNotifications } from '../notifications/notification-templates.js';
 import { WhatsappNotificationsService, WHATSAPP_JOB } from '../notifications/whatsapp-notifications.service.js';
 import { PaymentCommunicationService } from '../notifications/payment-communication.service.js';
@@ -143,6 +143,7 @@ export class OutboxService implements OnModuleDestroy {
         if (payload.customerId) {
           await this.realtimeGateway.emitToUser(payload.customerId, 'pickup.assigned', payload);
         }
+        if (payload.reassigned) await this.notifyEmployeeOfReassignment(payload);
         await this.realtimeGateway.emitToAdminDashboard('pickup.assigned', payload);
         break;
 
@@ -207,6 +208,7 @@ export class OutboxService implements OnModuleDestroy {
         if (payload.pickupId) {
           await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
         }
+        await this.notifyEmployeeOfPaymentEvent(eventType, payload);
         await this.enqueueAuthoritativePaymentNotification(eventType, payload);
         break;
 
@@ -281,7 +283,18 @@ export class OutboxService implements OnModuleDestroy {
       const isAssigned = payload.toStatus === PickupStatus.ASSIGNED;
       const isRescheduled = payload.action === 'RESCHEDULED';
       const isCancelled = payload.toStatus === PickupStatus.CANCELLED;
-      if (!payload.pickupId || (!isAssigned && !isRescheduled && !isCancelled)) return;
+      const employeeNotice = payload.toStatus === PickupStatus.VERIFIED
+        ? { type: NotificationType.PICKUP_CUSTOMER_VERIFIED, title: 'Customer verified', body: `Pickup ${payload.pickupCode || ''} is verified. You can begin collection.` }
+        : payload.toStatus === PickupStatus.CUSTOMER_CONFIRMED
+          ? { type: NotificationType.PICKUP_CUSTOMER_CONFIRMED, title: 'Collection summary confirmed', body: `The customer approved the summary for pickup ${payload.pickupCode || ''}. Enter the completion code to finish.` }
+          : [PickupStatus.PAYMENT_PENDING, PickupStatus.SETTLED].includes(payload.toStatus)
+            ? { type: NotificationType.PICKUP_PAYMENT_UPDATED, title: 'Payment status updated', body: `Payment for pickup ${payload.pickupCode || ''} changed to ${String(payload.toStatus).toLowerCase().replace(/_/g, ' ')}. Complete the payment step before requesting the completion code.` }
+            : [PickupStatus.OTP_VERIFIED, PickupStatus.INVOICED, PickupStatus.COMPLETED].includes(payload.toStatus)
+              ? { type: NotificationType.PICKUP_COMPLETED, title: 'Pickup completed', body: `Pickup ${payload.pickupCode || ''} is complete.` }
+              : payload.toStatus === PickupStatus.FAILED
+                ? { type: NotificationType.PICKUP_FAILED, title: 'Pickup could not be completed', body: `Pickup ${payload.pickupCode || ''} needs an operational follow-up.` }
+                : null;
+      if (!payload.pickupId || (!isAssigned && !isRescheduled && !isCancelled && !employeeNotice)) return;
 
       const pickup = await this.pickupModel.findById(payload.pickupId);
       const profileId = pickup?.assignment?.employeeProfileId;
@@ -297,9 +310,20 @@ export class OutboxService implements OnModuleDestroy {
       const where = [pickup.addressSnapshot?.line1, pickup.addressSnapshot?.city].filter(Boolean).join(', ');
       const data = { pickupId: pickup._id.toString(), pickupCode: pickup.pickupCode };
 
+      if (employeeNotice) {
+        await this.notificationsService.notify({
+          userId: profile.userId.toString(),
+          audience: NotificationAudience.EMPLOYEE,
+          ...employeeNotice,
+          data,
+        });
+        return;
+      }
+
       if (isCancelled) {
         await this.notificationsService.notify({
           userId: profile.userId.toString(),
+          audience: NotificationAudience.EMPLOYEE,
           type: NotificationType.PICKUP_CANCELLED,
           title: 'Pickup cancelled',
           body: `${pickup.pickupCode} (${when}) was cancelled. It has been removed from your route.`,
@@ -308,6 +332,7 @@ export class OutboxService implements OnModuleDestroy {
       } else if (isRescheduled) {
         await this.notificationsService.notify({
           userId: profile.userId.toString(),
+          audience: NotificationAudience.EMPLOYEE,
           type: NotificationType.PICKUP_RESCHEDULED,
           title: 'Pickup rescheduled',
           body: `${pickup.pickupCode} moved to ${when}.${where ? ` Address: ${where}.` : ''}`,
@@ -316,6 +341,7 @@ export class OutboxService implements OnModuleDestroy {
       } else {
         await this.notificationsService.notify({
           userId: profile.userId.toString(),
+          audience: NotificationAudience.EMPLOYEE,
           type: NotificationType.PICKUP_ASSIGNED,
           title: 'New pickup assigned',
           body: `${pickup.pickupCode} • ${when}${where ? ` • ${where}` : ''}`,
@@ -324,6 +350,71 @@ export class OutboxService implements OnModuleDestroy {
       }
     } catch (err: any) {
       this.logger.warn(`Could not notify employee for pickup ${payload.pickupId}: ${err.message}`);
+    }
+  }
+
+  private async notifyEmployeeOfReassignment(payload: Record<string, any>) {
+    if (!payload.reassigned || !payload.pickupId) return;
+    try {
+      const pickup = await this.pickupModel.findById(payload.pickupId);
+      const currentProfileId = pickup?.assignment?.employeeProfileId;
+      if (!pickup || !currentProfileId) return;
+      const [currentProfile, previousProfile] = await Promise.all([
+        this.employeeProfileModel.findById(currentProfileId),
+        payload.previousEmployeeProfileId
+          ? this.employeeProfileModel.findById(payload.previousEmployeeProfileId)
+          : Promise.resolve(null),
+      ]);
+      if (!currentProfile) return;
+      const data = { pickupId: pickup._id.toString(), pickupCode: pickup.pickupCode };
+      const when = [pickup.scheduledDate, pickup.timeSlotSnapshot?.displayLabel].filter(Boolean).join(', ');
+      const where = [pickup.addressSnapshot?.line1, pickup.addressSnapshot?.city].filter(Boolean).join(', ');
+      await this.notificationsService.notify({
+        userId: currentProfile.userId.toString(),
+        audience: NotificationAudience.EMPLOYEE,
+        type: NotificationType.PICKUP_ASSIGNED,
+        title: 'Pickup reassigned to you',
+        body: `${pickup.pickupCode} is now on your route for ${when}.${where ? ` Address: ${where}.` : ''}`,
+        data,
+      });
+      if (previousProfile && String(previousProfile._id) !== String(currentProfile._id)) {
+        await this.notificationsService.notify({
+          userId: previousProfile.userId.toString(),
+          audience: NotificationAudience.EMPLOYEE,
+          type: NotificationType.PICKUP_REASSIGNED,
+          title: 'Pickup reassigned',
+          body: `${pickup.pickupCode} was moved to another executive and has been removed from your route.`,
+          data,
+        });
+        await this.realtimeGateway.emitToEmployee(previousProfile.userId.toString(), 'pickup.assigned', { ...data, reassigned: true });
+      }
+    } catch (err: any) {
+      this.logger.warn(`Could not notify employees about reassignment of ${payload.pickupId}: ${err.message}`);
+    }
+  }
+
+  private async notifyEmployeeOfPaymentEvent(eventType: string, payload: Record<string, any>) {
+    if (!payload.pickupId) return;
+    const notice = eventType === 'payment.payout.confirmed'
+      ? { title: 'Payment confirmed', body: `Payment for pickup ${payload.pickupCode || ''} is confirmed. Refresh the pickup before completing the workflow.` }
+      : eventType === 'payout.reversal.recorded'
+        ? { title: 'Payment reversal recorded', body: `A payment reversal update was recorded for pickup ${payload.pickupCode || ''}. Review the current payment status before continuing.` }
+        : { title: 'Payment needs review', body: `Payment for pickup ${payload.pickupCode || ''} needs operational follow-up before the workflow can finish.` };
+    try {
+      const pickup = await this.pickupModel.findById(payload.pickupId);
+      const profileId = pickup?.assignment?.employeeProfileId;
+      if (!pickup || !profileId) return;
+      const profile = await this.employeeProfileModel.findById(profileId);
+      if (!profile?.userId) return;
+      await this.notificationsService.notify({
+        userId: profile.userId.toString(),
+        audience: NotificationAudience.EMPLOYEE,
+        type: NotificationType.PICKUP_PAYMENT_UPDATED,
+        ...notice,
+        data: { pickupId: pickup._id.toString(), pickupCode: pickup.pickupCode },
+      });
+    } catch (err: any) {
+      this.logger.warn(`Could not notify employee about payment update for pickup ${payload.pickupId}: ${err.message}`);
     }
   }
 

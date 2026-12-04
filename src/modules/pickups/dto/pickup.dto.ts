@@ -9,6 +9,8 @@ import {
   IsString,
   IsMongoId,
   Matches,
+  IsInt,
+  Min,
 } from 'class-validator';
 import { SettlementPreference } from '../schemas/pickup-status.enum.js';
 
@@ -65,6 +67,11 @@ export class RequestPickupDto {
   @IsNotEmpty()
   @IsString()
   estimatedWeightRangeId: string;
+
+  @IsNotEmpty()
+  @IsInt()
+  @Min(1)
+  estimatedWeightRangeRevision: number;
 
   @IsOptional()
   @IsArray()

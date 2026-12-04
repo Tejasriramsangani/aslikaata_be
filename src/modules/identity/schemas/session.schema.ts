@@ -14,6 +14,20 @@ export class Session {
   @Prop({ required: true, index: true })
   familyId: string;
 
+  @Prop({ enum: ['CUSTOMER', 'EMPLOYEE', 'ADMIN'], default: 'CUSTOMER' })
+  sessionRole?: 'CUSTOMER' | 'EMPLOYEE' | 'ADMIN';
+
+  /** Stable across refresh-token rotation; used for absolute and financial recency limits. */
+  @Prop({ type: Date, default: null })
+  familyCreatedAt?: Date | null;
+
+  /** Only updated by foreground, user-initiated activity, never by refresh itself. */
+  @Prop({ type: Date, default: null })
+  lastActivityAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  absoluteExpiresAt?: Date | null;
+
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   deviceInfo?: Record<string, any>;
 
@@ -25,6 +39,16 @@ export class Session {
 
   @Prop({ type: Date, default: null })
   reauthenticatedAt?: Date | null;
+
+  /** Idempotent refresh recovery metadata. The response is AES-GCM encrypted at rest. */
+  @Prop({ type: String, default: null })
+  refreshRequestIdHash?: string | null;
+
+  @Prop({ type: String, default: null })
+  refreshResponseCiphertext?: string | null;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Session', default: null })
+  refreshSuccessorSessionId?: string | null;
 
   createdAt?: Date;
 }

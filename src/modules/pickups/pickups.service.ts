@@ -47,6 +47,7 @@ import { TimeSlot, TimeSlotDocument } from '../catalog/schemas/time-slot.schema.
 import { maxPickupsPerEmployeePerDay } from '../../common/utils/capacity.util.js';
 import { MAX_PICKUP_PHOTOS, isTrustedPhotoUrl } from '../../common/utils/cloudinary.util.js';
 import { WeightRange, WeightRangeDocument } from '../catalog/schemas/weight-range.schema.js';
+import { matchesActiveWeightRangeRevision, snapshotWeightRange } from '../catalog/weight-range-contract.js';
 import {
   EmployeeProfile,
   EmployeeProfileDocument,
@@ -298,15 +299,20 @@ export class PickupsService {
     return vehicle;
   }
 
-  /** Fills assignment.employeePhone from the employee's account so the customer can call the picker. */
+  /** Returns only public pickup executive identity and contact fields to the customer. */
   private async withEmployeePhone(pickup: PickupDocument): Promise<any> {
     const plain: any = typeof (pickup as any).toObject === 'function' ? (pickup as any).toObject() : pickup;
     const profileId = plain.assignment?.employeeProfileId;
     if (!profileId) return plain;
-    const profile = await this.employeeProfileModel.findById(profileId).select('userId profilePhotoUrl');
+    const profile = await this.employeeProfileModel.findById(profileId).select('userId profilePhotoUrl employeeCode fullName status');
     const user = profile && this.userModel && !plain.assignment.employeePhone ? await this.userModel.findById(profile.userId).select('mobile') : null;
-    return { ...plain, assignment: { ...plain.assignment, employeePhotoUrl: profile?.profilePhotoUrl || null,
-      employeePhone: plain.assignment.employeePhone || user?.mobile || null } };
+    return { ...plain, assignment: {
+      employeeName: profile?.fullName || plain.assignment.employeeName,
+      employeeCode: profile?.employeeCode || plain.assignment.employeeCode,
+      employeeVerified: profile?.status === EmployeeStatus.APPROVED,
+      employeePhotoUrl: profile?.profilePhotoUrl || null,
+      employeePhone: plain.assignment.employeePhone || user?.mobile || null,
+    } };
   }
 
   /**
@@ -359,16 +365,18 @@ export class PickupsService {
     if (await this.holidayService.isHoliday(dto.scheduledDate, undefined, division?._id?.toString())) throw new BadRequestException('Pickup service is closed on the selected holiday.');
 
     // 2. Resolve TimeSlot
-    const slot = (dto.timeSlotId && isValidObjectId(dto.timeSlotId))
+    let slot = (dto.timeSlotId && isValidObjectId(dto.timeSlotId))
       ? await this.slotModel.findById(dto.timeSlotId)
       : null;
-    if (!slot || !slot.isActive) throw new BadRequestException('Select an available pickup time slot.');
+    if (!slot || !slot.isActive || slot.isArchived) throw new BadRequestException('Select an available pickup time slot.');
 
     // 3. Resolve WeightRange
-    const weightRange = (dto.estimatedWeightRangeId && isValidObjectId(dto.estimatedWeightRangeId))
+    let weightRange = (dto.estimatedWeightRangeId && isValidObjectId(dto.estimatedWeightRangeId))
       ? await this.weightRangeModel.findById(dto.estimatedWeightRangeId)
       : null;
-    if (!weightRange || !weightRange.isActive) throw new BadRequestException('Select an available estimated weight range.');
+    if (!weightRange || !matchesActiveWeightRangeRevision(weightRange, dto.estimatedWeightRangeRevision)) {
+      throw new BadRequestException('Available weight ranges changed. Refresh the catalog and select a range again.');
+    }
 
     // 4. Resolve Quick Scrap Types (dynamic server-owned config) & Legacy Catalogue Categories (backwards compatibility)
     const rawScrapTypes = dto.selectedScrapTypes || [];
@@ -491,6 +499,23 @@ export class PickupsService {
     if (!this.transactionRunner) throw new ServiceUnavailableException('Pickup booking transactions are unavailable.');
     const resultPickup = await this.transactionRunner.runInTransaction(async (session) => {
     if (!session) throw new ServiceUnavailableException('Pickup booking transactions are unavailable.');
+    // Serialize booking against Admin catalog mutations, then verify the exact
+    // range revision again inside the booking transaction before snapshotting.
+    await this.weightRangeModel.db.collection('appsettings').findOneAndUpdate(
+      { key: 'catalogConfigurationMutationLock' },
+      { $inc: { value: 1 } },
+      { upsert: true, session, returnDocument: 'after' },
+    );
+    const currentSlot = await this.slotModel.findById(dto.timeSlotId).session(session);
+    if (!currentSlot || !currentSlot.isActive || currentSlot.isArchived) {
+      throw new BadRequestException('The selected time slot changed. Refresh availability and choose another slot.');
+    }
+    slot = currentSlot;
+    const currentWeightRange = await this.weightRangeModel.findById(dto.estimatedWeightRangeId).session(session);
+    if (!currentWeightRange || !matchesActiveWeightRangeRevision(currentWeightRange, dto.estimatedWeightRangeRevision)) {
+      throw new BadRequestException('Available weight ranges changed. Refresh the catalog and select a range again.');
+    }
+    weightRange = currentWeightRange;
     // A shared counter write serializes booking attempts for this date and slot.
     await this.sequenceService.getNextSequence(`pickup-slot:${dto.scheduledDate}:${slot._id.toString()}`, 0, session);
     const bookedCount = await this.pickupModel.countDocuments({
@@ -522,12 +547,7 @@ export class PickupsService {
         displayLabel: slot.displayLabel,
       },
       estimatedWeightRangeId: weightRange._id.toString(),
-      estimatedWeightSnapshot: {
-        name: weightRange.name,
-        displayLabel: weightRange.displayLabel,
-        minGrams: weightRange.minGrams,
-        maxGrams: weightRange.maxGrams,
-      },
+      estimatedWeightSnapshot: snapshotWeightRange(weightRange),
       categories: categoryIds,
       selectedScrapTypes,
       selectedScrapTypeSnapshots,
@@ -1201,6 +1221,110 @@ export class PickupsService {
       throw new ConflictException('Pickup changed while adding the purchase line. Refresh and retry with the same idempotency key.');
     }
     return { lineItemId: line.lineItemId, productId: line.productId, customerRequested: false, createdAt: line.createdAt };
+  }
+
+  async createDraftPurchaseLinesBatch(
+    pickupId: string,
+    employeeUserId: string,
+    items: Array<{ productId: string; idempotencyKey: string }>,
+  ) {
+    if (!Array.isArray(items) || items.length === 0) return { items: [] };
+    if (items.length > 50) throw new BadRequestException('Batch size cannot exceed 50 items.');
+    const employee = await this.employeeProfileModel.findOne({ userId: employeeUserId });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+    const pickup = await this.pickupModel.findById(pickupId);
+    if (!pickup) throw new NotFoundException('Pickup not found.');
+    if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) {
+      throw new ForbiddenException('Only the assigned employee may add purchase lines.');
+    }
+    if (pickup.status !== PickupStatus.IN_PROGRESS) {
+      throw new BadRequestException('Purchase lines can be added only during active collection.');
+    }
+
+    const activeProducts = await this.catalogService.listProducts(undefined, true);
+    const productById = new Map(activeProducts.map((p) => [String(p._id), p]));
+    const existingByKey = new Map((pickup.purchaseDraftLines || []).map((l) => [l.idempotencyKey, l]));
+
+    const results: Array<{ lineItemId: string; productId: string; idempotencyKey: string; customerRequested: boolean; createdAt: Date }> = [];
+    const newLines: Array<{
+      lineItemId: string;
+      productId: string;
+      createdByEmployeeUserId: string;
+      idempotencyKey: string;
+      customerRequested: boolean;
+      createdAt: Date;
+      removedAt: null;
+    }> = [];
+
+    for (const entry of items) {
+      const key = String(entry.idempotencyKey || '').trim();
+      if (!key || key.length > 160 || key.startsWith('customer-requested:')) {
+        throw new BadRequestException('A valid employee request idempotency key is required.');
+      }
+      const prior = existingByKey.get(key);
+      if (prior) {
+        if (String(prior.productId) !== entry.productId) {
+          throw new ConflictException('This idempotency key is already bound to another product.');
+        }
+        if (prior.removedAt) {
+          throw new ConflictException('This purchase line was removed; create a new line with a new idempotency key.');
+        }
+        results.push({
+          lineItemId: prior.lineItemId,
+          productId: String(prior.productId),
+          idempotencyKey: key,
+          customerRequested: prior.customerRequested,
+          createdAt: prior.createdAt,
+        });
+        continue;
+      }
+      const product = productById.get(entry.productId);
+      if (!product) throw new BadRequestException('Selected scrap product is inactive or unavailable.');
+      const line = {
+        lineItemId: randomUUID(),
+        productId: String(product._id),
+        createdByEmployeeUserId: employeeUserId,
+        idempotencyKey: key,
+        customerRequested: false,
+        createdAt: new Date(),
+        removedAt: null,
+      };
+      newLines.push(line);
+      existingByKey.set(key, line as never);
+      results.push({
+        lineItemId: line.lineItemId,
+        productId: line.productId,
+        idempotencyKey: key,
+        customerRequested: false,
+        createdAt: line.createdAt,
+      });
+    }
+
+    if (newLines.length > 0) {
+      const newKeys = newLines.map((l) => l.idempotencyKey);
+      const updateRes = await this.pickupModel.updateOne(
+        {
+          _id: pickupId,
+          status: PickupStatus.IN_PROGRESS,
+          'assignment.employeeProfileId': String(employee._id),
+          purchaseDraftLines: { $not: { $elemMatch: { idempotencyKey: { $in: newKeys } } } },
+        },
+        { $push: { purchaseDraftLines: { $each: newLines } }, $inc: { __v: 1 } },
+      );
+      if (!updateRes.modifiedCount) {
+        const refreshed = await this.pickupModel.findById(pickupId);
+        if (!refreshed) throw new NotFoundException('Pickup not found.');
+        if (String(refreshed.assignment?.employeeProfileId || '') !== String(employee._id)) {
+          throw new ForbiddenException('Pickup assignment changed.');
+        }
+        if (refreshed.status !== PickupStatus.IN_PROGRESS) {
+          throw new ConflictException('Pickup is no longer in active collection.');
+        }
+        throw new ConflictException('Concurrent purchase-line update detected. Retry with the same idempotency keys.');
+      }
+    }
+
+    return { items: results };
   }
 
   async removeDraftPurchaseLine(pickupId: string, employeeUserId: string, lineItemId: string) {
@@ -1962,13 +2086,18 @@ export class PickupsService {
     const pickups = this.scrapTypesService ? await this.scrapTypesService.withPickupScrapTypeNames(records) : records;
     const profileIds = [...new Set(pickups.map((pickup) => String(pickup.assignment?.employeeProfileId || '')).filter(Boolean))];
     if (!profileIds.length) return pickups;
-    const profiles = await this.employeeProfileModel.find({ _id: { $in: profileIds } }).select('_id profilePhotoUrl');
-    const photoById = new Map(profiles.map((profile) => [String(profile._id), profile.profilePhotoUrl || null]));
+    const profiles = await this.employeeProfileModel.find({ _id: { $in: profileIds } }).select('_id profilePhotoUrl employeeCode fullName status');
+    const profileById = new Map(profiles.map((profile) => [String(profile._id), profile]));
     return pickups.map((pickup) => {
       const plain: any = typeof pickup.toObject === 'function' ? pickup.toObject() : pickup;
       if (!plain.assignment?.employeeProfileId) return plain;
-      return { ...plain, assignment: { ...plain.assignment,
-        employeePhotoUrl: photoById.get(String(plain.assignment.employeeProfileId)) || null } };
+      const profile = profileById.get(String(plain.assignment.employeeProfileId));
+      return { ...plain, assignment: {
+        employeeName: profile?.fullName || plain.assignment.employeeName,
+        employeeCode: profile?.employeeCode || plain.assignment.employeeCode,
+        employeeVerified: profile?.status === EmployeeStatus.APPROVED,
+        employeePhotoUrl: profile?.profilePhotoUrl || null,
+      } };
     });
   }
 

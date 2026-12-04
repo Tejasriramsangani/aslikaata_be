@@ -17,12 +17,22 @@ export class WeightRange {
   @Prop({ required: true, min: 0 })
   maxGrams: number;
 
+  @Prop({ default: false })
+  isOpenEnded: boolean;
+
   @Prop({ default: 0 })
   displayOrder: number;
 
   @Prop({ default: true })
   isActive: boolean;
+
+  @Prop({ default: false })
+  isArchived: boolean;
+
+  @Prop({ default: 1, min: 1 })
+  revision: number;
 }
 
 export const WeightRangeSchema = SchemaFactory.createForClass(WeightRange);
+WeightRangeSchema.index({ minGrams: 1, maxGrams: 1, _id: 1 });
 WeightRangeSchema.index({ displayOrder: 1 });

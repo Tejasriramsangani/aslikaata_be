@@ -18,8 +18,8 @@ describe('Phase 2 read-only foundation', () => {
     await expect(runner.runInTransaction(work)).rejects.toThrow('Unable to start a database transaction');
     expect(work).not.toHaveBeenCalled();
   });
-  it('accepts legacy requests and valid sizes but rejects invalid sizes', async () => {
-    const dto = Object.assign(new RequestPickupDto(), { addressId: 'a', scheduledDate: '2026-12-01', timeSlotId: 'b', estimatedWeightRangeId: 'c', categoryIds: ['d'], settlementPreference: 'CASH' });
+  it('accepts requests with omitted pickup size and valid sizes but rejects invalid sizes', async () => {
+    const dto = Object.assign(new RequestPickupDto(), { addressId: 'a', scheduledDate: '2026-12-01', timeSlotId: 'b', estimatedWeightRangeId: 'c', estimatedWeightRangeRevision: 1, categoryIds: ['d'], settlementPreference: 'CASH' });
     expect(await validate(dto)).toHaveLength(0);
     dto.pickupSize = PickupSize.SMALL;
     expect(await validate(dto)).toHaveLength(0);

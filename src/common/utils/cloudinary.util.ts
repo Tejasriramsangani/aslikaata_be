@@ -77,6 +77,27 @@ export interface SignedPurchaseEvidenceUpload extends SignedUpload {
 export function signPurchaseEvidenceUpload(input: {
   evidenceId: string; pickupId: string; lineItemId: string; assetId: string; now?: number; uploadTimestamp?: number;
 }): SignedPurchaseEvidenceUpload | null {
+  if (process.env.NODE_ENV === 'test' && process.env.ISOLATED_TEST_MEDIA_ADAPTER === 'true') {
+    const now = input.now ?? Date.now();
+    const folder = `${PURCHASE_EVIDENCE_UPLOAD_FOLDER}/${input.pickupId}/${input.lineItemId}`;
+    const timestamp = input.uploadTimestamp ?? Math.floor(now / 1000);
+    return {
+      evidenceId: input.evidenceId,
+      cloudName: 'isolated-test-cloud',
+      apiKey: 'isolated-test-key',
+      signature: 'isolated-test-signature',
+      timestamp,
+      folder,
+      publicId: input.assetId.slice(folder.length + 1),
+      assetId: input.assetId,
+      uploadUrl: 'https://127.0.0.1.invalid/isolated-upload',
+      resourceType: 'image',
+      deliveryType: 'authenticated',
+      allowedFormats: [...PURCHASE_EVIDENCE_ALLOWED_FORMATS],
+      maxBytes: MAX_PURCHASE_EVIDENCE_MB * 1024 * 1024,
+      authorizationExpiresAt: new Date(now + 300_000).toISOString(),
+    } as unknown as SignedPurchaseEvidenceUpload;
+  }
   const env = readEnv();
   if (!env) return null;
   const now = input.now ?? Date.now();
@@ -116,7 +137,20 @@ export function signPurchaseEvidenceUpload(input: {
 }
 
 /** Builds the exact signed authenticated delivery URL; callers should proxy it behind app auth. */
+let isolatedTestJpegBuffer: Buffer | null = null;
+async function getIsolatedTestJpegBuffer(): Promise<Buffer> {
+  if (isolatedTestJpegBuffer) return isolatedTestJpegBuffer;
+  const sharp = (await import('sharp')).default;
+  isolatedTestJpegBuffer = await sharp({
+    create: { width: 800, height: 600, channels: 3, background: { r: 100, g: 150, b: 100 } },
+  }).jpeg().toBuffer();
+  return isolatedTestJpegBuffer;
+}
+
 export function authenticatedPurchaseEvidenceUrl(input: { assetId: string; version: number; format: string }): string | null {
+  if (process.env.NODE_ENV === 'test' && process.env.ISOLATED_TEST_MEDIA_ADAPTER === 'true' && isolatedTestJpegBuffer) {
+    return `data:image/jpeg;base64,${isolatedTestJpegBuffer.toString('base64')}`;
+  }
   const env = readEnv();
   if (!env || !input.assetId.startsWith(`${PURCHASE_EVIDENCE_UPLOAD_FOLDER}/`) || !Number.isInteger(input.version) || input.version < 1 ||
     !PURCHASE_EVIDENCE_ALLOWED_FORMATS.split(',').includes(input.format.toLowerCase())) return null;
@@ -144,6 +178,21 @@ export class CloudinaryEvidenceProviderError extends Error {
 
 /** Queries Cloudinary's authenticated Admin API; client upload callbacks are never used as evidence. */
 export async function getPurchaseEvidenceAsset(assetId: string): Promise<CloudinaryPurchaseEvidenceAsset | null> {
+  if (process.env.NODE_ENV === 'test' && process.env.ISOLATED_TEST_MEDIA_ADAPTER === 'true') {
+    const buf = await getIsolatedTestJpegBuffer();
+    return {
+      assetId: `isolated-${assetId}`,
+      publicId: assetId,
+      version: 1,
+      format: 'jpg',
+      bytes: buf.length,
+      width: 800,
+      height: 600,
+      resourceType: 'image',
+      deliveryType: 'authenticated',
+      createdAt: new Date().toISOString(),
+    };
+  }
   const env = readEnv();
   if (!env) throw new CloudinaryEvidenceProviderError('Cloudinary evidence verification is not configured.', true);
   if (!assetId.startsWith(`${PURCHASE_EVIDENCE_UPLOAD_FOLDER}/`) || assetId.split('/').some((part) => !part || part === '.' || part === '..')) {

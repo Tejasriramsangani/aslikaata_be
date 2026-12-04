@@ -9,6 +9,7 @@ const customerId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
 const employeeId = 'cccccccccccccccccccccccc';
 const profileId = 'dddddddddddddddddddddddd';
 const sessionId = 'ffffffffffffffffffffffff';
+const futureExp = () => Math.floor(Date.now() / 1000) + 60;
 const query = (value: unknown) => ({ select: () => ({ lean: async () => value }) });
 
 describe('pickup room authorization', () => {
@@ -25,14 +26,25 @@ describe('pickup room authorization', () => {
     user = { findById: vi.fn(() => query({ status: 'ACTIVE', roles: [UserRole.CUSTOMER] })) };
     employee = { findOne: vi.fn(() => query({ _id: profileId })) };
     admin = { findOne: vi.fn(() => query({ role: 'SUPER_ADMIN' })) };
-    jwt = { verify: vi.fn(() => ({ sub: customerId, roles: [UserRole.CUSTOMER], sessionId })) };
-    session = { findOne: vi.fn(() => query({ _id: sessionId })) };
-    gateway = new RealtimeGateway(jwt, { getOrThrow: () => 'test-secret' } as any, pickup, employee, user, admin, session);
+    jwt = { verify: vi.fn(() => ({ sub: customerId, roles: [UserRole.CUSTOMER], sessionId, exp: futureExp() })) };
+    session = { findOne: vi.fn(() => {
+      const now = new Date();
+      const roles = jwt.verify.mock.results.at(-1)?.value?.roles || [];
+      return query({
+        _id: sessionId,
+        sessionRole: roles.includes(UserRole.ADMIN) ? 'ADMIN' : roles.includes(UserRole.EMPLOYEE) ? 'EMPLOYEE' : 'CUSTOMER',
+        familyCreatedAt: now,
+        lastActivityAt: now,
+        absoluteExpiresAt: new Date(now.getTime() + 60 * 60_000),
+        expiresAt: new Date(now.getTime() + 60 * 60_000),
+      });
+    }) };
+    gateway = new RealtimeGateway(jwt, { get: () => undefined, getOrThrow: () => 'test-secret' } as any, pickup, employee, user, admin, session);
     socket = { data: { user: { userId: customerId, roles: [UserRole.CUSTOMER] } }, handshake: { auth: { token: 'token' }, headers: {} }, join: vi.fn(), leave: vi.fn(), emit: vi.fn() };
   });
   const identity = (id: string, roles: UserRole[]) => {
     socket.data.user = { userId: id, roles };
-    jwt.verify.mockReturnValue({ sub: id, roles, sessionId });
+    jwt.verify.mockReturnValue({ sub: id, roles, sessionId, exp: futureExp() });
     user.findById.mockReturnValue(query({ status: 'ACTIVE', roles }));
   };
   it('allows the customer to join their own pickup', async () => {
@@ -96,6 +108,13 @@ describe('pickup room authorization', () => {
     await gateway.emitToUser(customerId, 'notification.new', { title: 'Secret' });
     expect(socket.emit).toHaveBeenCalledOnce();
     expect(socket.leave).toHaveBeenCalledWith(`user:${customerId}`);
+  });
+  it('never delivers a customer direct notification to an employee session', async () => {
+    identity(employeeId, [UserRole.EMPLOYEE]);
+    gateway.server = { in: vi.fn(() => ({ fetchSockets: async () => [socket] })) } as any;
+    await gateway.emitToUser(employeeId, 'notification.new', { title: 'Show the pickup QR' });
+    expect(socket.emit).not.toHaveBeenCalled();
+    expect(socket.leave).toHaveBeenCalledWith(`user:${employeeId}`);
   });
   it('denies a deactivated employee a direct pickup assignment event', async () => {
     identity(employeeId, [UserRole.EMPLOYEE]);

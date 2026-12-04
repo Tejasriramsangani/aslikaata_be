@@ -43,6 +43,13 @@ export class IdentityController {
   }
 
   @Public()
+  @Post('revoke')
+  @HttpCode(HttpStatus.OK)
+  async revokeSession(@Body() dto: RefreshTokenDto) {
+    return this.identityService.logoutByRefreshToken(dto.refreshToken);
+  }
+
+  @Public()
   @Post('admin/login')
   @HttpCode(HttpStatus.OK)
   async adminLogin(@Body() dto: AdminLoginDto) {
@@ -60,6 +67,13 @@ export class IdentityController {
   @Get('me')
   async getMe(@CurrentUser() user: CurrentUserPayload) {
     return user;
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('activity')
+  @HttpCode(HttpStatus.OK)
+  async recordSessionActivity(@CurrentUser() user: CurrentUserPayload) {
+    return this.identityService.recordSessionActivity(user);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

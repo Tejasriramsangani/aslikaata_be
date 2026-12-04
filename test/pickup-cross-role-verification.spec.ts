@@ -15,7 +15,7 @@ describe('Cross-role pickup fields and preparation audit', () => {
     service.pickupModel = { findById: async () => record };
     service.employeeProfileModel = {
       findOne: async ({ userId }: any) => ({ _id: userId === id(5) ? id(4) : id(9) }),
-      findById: () => ({ select: async () => ({ userId: id(5), profilePhotoUrl: null }) }),
+      findById: () => ({ select: async () => ({ userId: id(5), profilePhotoUrl: null, employeeCode: 'AK-0004', fullName: 'Test employee', status: 'APPROVED' }) }),
     };
     const customer = await service.getPickupById(id(1), { userId: id(2), roles: [UserRole.CUSTOMER] });
     const employee = await service.getPickupById(id(1), { userId: id(5), roles: [UserRole.EMPLOYEE] });
@@ -23,7 +23,17 @@ describe('Cross-role pickup fields and preparation audit', () => {
     for (const key of ['_id','pickupCode','customerId','pickupSize','scheduledDate','categories','estimatedWeightSnapshot','timeSlotSnapshot','addressSnapshot','preparation','status']) {
       expect(employee[key]).toEqual(customer[key]); expect(admin[key]).toEqual(customer[key]);
     }
-    expect(customer.assignment).toMatchObject(employee.assignment);
+    expect(customer.assignment).toEqual({
+      employeeName: 'Test employee',
+      employeeCode: 'AK-0004',
+      employeeVerified: true,
+      employeePhotoUrl: null,
+      employeePhone: null,
+    });
+    expect(customer.assignment).not.toHaveProperty('employeeProfileId');
+    expect(customer.assignment).not.toHaveProperty('vehicleNumber');
+    expect(customer.assignment).not.toHaveProperty('vehicleType');
+    expect(employee.assignment).toMatchObject({ employeeProfileId: id(4), vehicleNumber: 'TEST', vehicleType: 'AUTO' });
     expect(admin.assignment).toMatchObject(employee.assignment);
     expect(customer.assignment.employeePhotoUrl).toBeNull();
     await expect(service.getPickupById(id(1), { userId: id(8), roles: [UserRole.CUSTOMER] })).rejects.toThrow('do not own');

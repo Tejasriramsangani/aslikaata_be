@@ -9,15 +9,15 @@ const OID = (n: number) => n.toString(16).padStart(24, '0');
 
 describe('Daily pickup limit per employee', () => {
   afterEach(() => vi.unstubAllEnvs());
-  it('defaults to 3 and can be set from the environment', () => {
+  it('defaults to 100 and honors a valid environment override', () => {
     const saved = process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
     try {
       delete process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
-      expect(maxPickupsPerEmployeePerDay()).toBe(3);
+      expect(maxPickupsPerEmployeePerDay()).toBe(100);
       process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY = '5';
       expect(maxPickupsPerEmployeePerDay()).toBe(5);
       process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY = 'abc';
-      expect(maxPickupsPerEmployeePerDay()).toBe(3);
+      expect(maxPickupsPerEmployeePerDay()).toBe(100);
     } finally {
       if (saved === undefined) delete process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
       else process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY = saved;
@@ -53,7 +53,7 @@ describe('Daily pickup limit per employee', () => {
 
     const [emp] = await service.listAllEmployees('APPROVED');
     expect(emp.jobsByDate).toEqual({ '2026-11-05': 3, '2026-11-06': 1 });
-    expect(emp.dailyLimit).toBe(3);
+    expect(emp.dailyLimit).toBe(100);
   });
 
   function buildAssign(alreadyThatDay: number) {

@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
 import { PickupsService } from '../src/modules/pickups/pickups.service';
 
+const queryById = <T>(record: T) => ({
+  session: async () => record,
+  then: (resolve: (value: T) => unknown, reject: (error: unknown) => unknown) => Promise.resolve(record).then(resolve, reject),
+});
+
 function createServiceHarness(scrapTypesService?: any) {
   const createdDocs: any[] = [];
   const addressId = new Types.ObjectId().toString();
@@ -41,7 +46,7 @@ function createServiceHarness(scrapTypesService?: any) {
   };
 
   const slotModel: any = {
-    findById: vi.fn(async () => ({
+    findById: vi.fn(() => queryById({
       _id: slotId,
       isActive: true,
       startTime: '10:00',
@@ -51,14 +56,16 @@ function createServiceHarness(scrapTypesService?: any) {
   };
 
   const weightRangeModel: any = {
-    findById: vi.fn(async () => ({
+    findById: vi.fn(() => queryById({
       _id: weightRangeId,
       isActive: true,
+      revision: 1,
       name: 'XS',
       displayLabel: '0 - 10 kg',
       minGrams: 0,
       maxGrams: 10000,
     })),
+    db: { collection: () => ({ findOneAndUpdate: vi.fn(async () => ({})) }) },
   };
 
   const catalogService: any = {
@@ -158,6 +165,7 @@ function createServiceHarness(scrapTypesService?: any) {
       scheduledDate: '2026-12-05',
       timeSlotId: slotId,
       estimatedWeightRangeId: weightRangeId,
+      estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
     } as any,
     customerId,
@@ -172,6 +180,14 @@ describe('Independent Quick Scrap-Type Booking Validation', () => {
     expect(createdDocs[0].selectedScrapTypes).toEqual(['paper_cardboard_plastic']);
     expect(createdDocs[0].categories).toEqual([]);
     expect(createdDocs[0].requestedProducts).toEqual([]);
+    expect(createdDocs[0].estimatedWeightSnapshot).toMatchObject({
+      name: 'XS',
+      displayLabel: '0 - 10 kg',
+      minGrams: 0,
+      maxGrams: 10000,
+      isOpenEnded: false,
+      revision: 1,
+    });
   });
 
   it('accepts multiple quick scrap types without official categoryIds or productIds', async () => {

@@ -225,9 +225,34 @@ export class CatalogController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)
+  @StaffAccess({ read: ALL_STAFF })
+  @Get('admin/catalog/slots')
+  async listAdminTimeSlots() {
+    return this.catalogService.listTimeSlots(false);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @Post('admin/catalog/slots')
   async createTimeSlot(@Body() dto: CreateTimeSlotDto) {
     return this.catalogService.createTimeSlot(dto);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @Patch('admin/catalog/slots/:id')
+  async updateTimeSlot(
+    @Param('id') id: string,
+    @Body() dto: { startTime?: string; endTime?: string; maxPickups?: number; isActive?: boolean; isArchived?: boolean; expectedRevision?: number },
+  ) {
+    return this.catalogService.updateTimeSlot(id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @Delete('admin/catalog/slots/:id')
+  async deleteTimeSlot(@Param('id') id: string) {
+    return this.catalogService.deleteTimeSlot(id);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -240,9 +265,18 @@ export class CatalogController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)
+  @StaffAccess({ write: [StaffRole.SUPER_ADMIN] })
   @Post('admin/catalog/weight-ranges/migrate-seven')
   async migrateWeightRanges() {
     return this.catalogService.migrateDefaultWeightRanges();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @StaffAccess({ read: ALL_STAFF })
+  @Get('admin/catalog/weight-ranges/conflicts')
+  async getWeightRangeConflictReport() {
+    return this.catalogService.getWeightRangeConflictReport();
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

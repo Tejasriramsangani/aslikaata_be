@@ -6,6 +6,9 @@ import { RolesGuard } from '../src/common/guards/roles.guard.js';
 import { Reflector } from '@nestjs/core';
 
 const id = '640000000000000000000001';
+const futureScheduledDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000 + 5.5 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10);
 afterEach(() => vi.unstubAllEnvs());
 function booking(covered = true) {
   const created = vi.fn(async (rows: any[]) =>
@@ -30,24 +33,32 @@ function booking(covered = true) {
     },
     holidayService: { isHoliday: vi.fn(async () => false) },
     slotModel: {
-      findById: vi.fn(async () => ({
+      findById: vi.fn(() => {
+        const record = {
         _id: id,
         isActive: true,
         maxPickups: 10,
         displayLabel: '9–11',
         startTime: '09:00',
         endTime: '11:00',
-      })),
+        };
+        return { session: async () => record, then: (resolve: any) => Promise.resolve(record).then(resolve) };
+      }),
     },
     weightRangeModel: {
-      findById: vi.fn(async () => ({
+      findById: vi.fn(() => {
+        const record = {
         _id: id,
         isActive: true,
+        revision: 1,
         name: 'SMALL',
         displayLabel: '10–20kg',
         minGrams: 10000,
         maxGrams: 20000,
-      })),
+        };
+        return { session: async () => record, then: (resolve: any) => Promise.resolve(record).then(resolve) };
+      }),
+      db: { collection: () => ({ findOneAndUpdate: vi.fn(async () => ({})) }) },
     },
     catalogService: {
       listCategories: vi.fn(async () => [{ _id: id }]),
@@ -82,9 +93,10 @@ describe('Remaining dashboard integration safeguards', () => {
       addressId: id,
       categoryIds: [id],
       productIds: [],
-      scheduledDate: '2026-11-25',
+      scheduledDate: futureScheduledDate,
       timeSlotId: id,
       estimatedWeightRangeId: id,
+      estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
     });
     expect(created.mock.calls[0][0][0].requestedProducts).toEqual([]);
@@ -96,9 +108,10 @@ describe('Remaining dashboard integration safeguards', () => {
       addressId: id,
       categoryIds: [id],
       productIds: ['640000000000000000000002'],
-      scheduledDate: '2026-11-25',
+      scheduledDate: futureScheduledDate,
       timeSlotId: id,
       estimatedWeightRangeId: id,
+      estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
     });
     expect(created.mock.calls[0][0][0].requestedProducts).toEqual(['640000000000000000000002']);
@@ -107,9 +120,10 @@ describe('Remaining dashboard integration safeguards', () => {
       addressId: id,
       categoryIds: [id],
       productIds: ['640000000000000000000003'],
-      scheduledDate: '2026-11-25',
+      scheduledDate: futureScheduledDate,
       timeSlotId: id,
       estimatedWeightRangeId: id,
+      estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
     })).rejects.toThrow('no longer available');
   });
@@ -119,9 +133,10 @@ describe('Remaining dashboard integration safeguards', () => {
     await service.requestPickup(id, {
       addressId: id,
       categoryIds: [id],
-      scheduledDate: '2026-11-25',
+      scheduledDate: futureScheduledDate,
       timeSlotId: id,
       estimatedWeightRangeId: id,
+      estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
     });
     expect(created.mock.calls[0][0][0].divisionId).toBe(id);
@@ -132,9 +147,10 @@ describe('Remaining dashboard integration safeguards', () => {
       service.requestPickup(id, {
         addressId: id,
         categoryIds: [id],
-        scheduledDate: '2026-11-25',
+        scheduledDate: futureScheduledDate,
         timeSlotId: id,
         estimatedWeightRangeId: id,
+        estimatedWeightRangeRevision: 1,
         settlementPreference: 'CASH',
       }),
     ).rejects.toThrow('coverage');

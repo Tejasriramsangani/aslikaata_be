@@ -258,6 +258,10 @@ export class CreateWeightRangeDto {
   maxGrams: number;
 
   @IsOptional()
+  @IsBoolean()
+  isOpenEnded?: boolean;
+
+  @IsOptional()
   @IsInt()
   displayOrder?: number;
 }
@@ -282,10 +286,23 @@ export class UpdateWeightRangeDto {
   maxGrams?: number;
 
   @IsOptional()
+  @IsBoolean()
+  isOpenEnded?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expectedRevision?: number;
+
+  @IsOptional()
   @IsInt()
   displayOrder?: number;
 
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isArchived?: boolean;
 }

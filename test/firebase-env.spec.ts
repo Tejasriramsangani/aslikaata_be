@@ -13,6 +13,7 @@ vi.mock('firebase-admin/messaging', () => ({
 }));
 
 import { PushService, normalizePrivateKey } from '../src/modules/notifications/push.service.js';
+import { NotificationAudience } from '../src/modules/notifications/schemas/notification.schema.js';
 
 const BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'.repeat(3);
 const PEM = `-----BEGIN PRIVATE KEY-----\n${BODY.match(/.{1,64}/g)!.join('\n')}\n-----END PRIVATE KEY-----\n`;
@@ -57,7 +58,7 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
     sendEachForMulticast.mockResolvedValue({ failureCount: 0, responses: [{ success: true }] });
     const svc = build({ FB_PROJECT_ID: 'my-proj', FB_CLIENT_EMAIL: 'svc@my-proj.iam.gserviceaccount.com', FB_PRIVATE_KEY: PEM });
 
-    await svc.sendToUser('u1', { title: 'T', body: 'B' });
+    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
 
     expect(cert).toHaveBeenCalledWith({
       projectId: 'my-proj',
@@ -75,13 +76,13 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
       FB_CLIENT_EMAIL: 'e@p.iam.gserviceaccount.com',
       FB_PRIVATE_KEY: `"${PEM.replace(/\n/g, '\\n')}"`,
     });
-    await svc.sendToUser('u1', { title: 'T', body: 'B' });
+    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
     expect(cert.mock.calls[0][0].privateKey).toBe(PEM);
   });
 
   it('does not send, and does not throw, when one of the three settings is missing', async () => {
     const svc = build({ FB_PROJECT_ID: 'p', FB_PRIVATE_KEY: PEM });
-    await expect(svc.sendToUser('u1', { title: 'T', body: 'B' })).resolves.toBeUndefined();
+    await expect(svc.sendToUser('u1', NotificationAudience.EMPLOYEE, { title: 'T', body: 'B' })).resolves.toBeUndefined();
     expect(initializeApp).not.toHaveBeenCalled();
     expect(sendEachForMulticast).not.toHaveBeenCalled();
   });
@@ -94,7 +95,7 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
       FB_PRIVATE_KEY: PEM,
       FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'from-json' }),
     });
-    await svc.sendToUser('u1', { title: 'T', body: 'B' });
+    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
     expect(cert.mock.calls[0][0].projectId).toBe('from-fb');
   });
 });

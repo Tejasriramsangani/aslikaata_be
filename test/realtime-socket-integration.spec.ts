@@ -23,12 +23,22 @@ describe('pickup room with real Socket.IO connections', () => {
     if (http?.listening) await new Promise<void>((resolve) => http.close(() => resolve()));
   });
   it('authorizes joins and forces fresh authorization after reconnect', async () => {
-    const jwt = { verify: vi.fn((token: string) => ({ sub: token === 'owner' ? ownerId : otherId, roles: ['CUSTOMER'], sessionId })) };
+    const jwt = { verify: vi.fn((token: string) => ({ sub: token === 'owner' ? ownerId : otherId, roles: ['CUSTOMER'], sessionId, exp: Math.floor(Date.now() / 1000) + 600 })) };
     const pickup = { findById: () => query({ customerId: ownerId }) };
     const user = { findById: () => query({ status: 'ACTIVE', roles: ['CUSTOMER'] }) };
     let sessionActive = true;
-    const session = { findOne: () => query(sessionActive ? { _id: sessionId } : null) };
-    const gateway = new RealtimeGateway(jwt as any, { get: () => 'secret', getOrThrow: () => 'secret' } as any, pickup as any, {} as any, user as any, {} as any, session as any);
+    const session = { findOne: () => {
+      const now = new Date();
+      return query(sessionActive ? {
+        _id: sessionId,
+        sessionRole: 'CUSTOMER',
+        familyCreatedAt: now,
+        lastActivityAt: now,
+        absoluteExpiresAt: new Date(now.getTime() + 60 * 60_000),
+        expiresAt: new Date(now.getTime() + 60 * 60_000),
+      } : null);
+    } };
+    const gateway = new RealtimeGateway(jwt as any, { get: () => undefined, getOrThrow: () => 'secret' } as any, pickup as any, {} as any, user as any, {} as any, session as any);
     http = createServer();
     server = new Server(http);
     gateway.server = server;

@@ -5,6 +5,7 @@ import { Model } from 'mongoose';
 import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { DeviceToken, DeviceTokenDocument } from './schemas/device-token.schema.js';
+import { NotificationAudience } from './schemas/notification.schema.js';
 
 /**
  * Turns a private key pasted into .env into a proper PEM. Handles the usual mishaps:
@@ -114,12 +115,14 @@ export class PushService {
   async registerToken(
     userId: string,
     input: { token: string; platform?: DeviceToken['platform']; appVersion?: string },
+    audience: NotificationAudience,
   ) {
     await this.deviceModel.findOneAndUpdate(
       { token: input.token },
       {
         $set: {
           userId,
+          audience,
           platform: input.platform,
           appVersion: input.appVersion ?? null,
           lastSeenAt: new Date(),
@@ -131,18 +134,18 @@ export class PushService {
   }
 
   /** Only removes the token if it belongs to the caller, so one user cannot unregister another's device. */
-  async unregisterToken(userId: string, token: string) {
-    await this.deviceModel.deleteOne({ token, userId });
+  async unregisterToken(userId: string, token: string, audience: NotificationAudience) {
+    await this.deviceModel.deleteOne({ token, userId, audience });
     return { unregistered: true };
   }
 
   /** Best-effort: never throws, so a push failure cannot break a business flow or retry an outbox event. */
-  async sendToUser(userId: string, message: PushMessage): Promise<void> {
+  async sendToUser(userId: string, audience: NotificationAudience, message: PushMessage): Promise<void> {
     try {
       const messaging = this.getMessaging();
       if (!messaging) return;
 
-      const devices = await this.deviceModel.find({ userId }).select('token');
+      const devices = await this.deviceModel.find({ userId, audience }).select('token');
       if (devices.length === 0) return;
       const tokens = devices.map((d) => d.token);
 

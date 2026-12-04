@@ -20,7 +20,7 @@ import {
   PaymentCommunicationWebhookController,
 } from './payment-communication.controller.js';
 import { NotificationsService } from './notifications.service.js';
-import { NotificationsController } from './notifications.controller.js';
+import { CustomerNotificationsController, EmployeeNotificationsController } from './notifications.controller.js';
 import { DevicesController } from './devices.controller.js';
 import { PushService } from './push.service.js';
 import { PAYMENT_COMMUNICATION_SERVICE } from '../../common/outbox/service-tokens.js';
@@ -40,7 +40,8 @@ import { PAYMENT_COMMUNICATION_SERVICE } from '../../common/outbox/service-token
     ]),
   ],
   controllers: [
-    NotificationsController,
+    CustomerNotificationsController,
+    EmployeeNotificationsController,
     DevicesController,
     AdminPaymentCommunicationController,
     CustomerPaymentNotificationController,

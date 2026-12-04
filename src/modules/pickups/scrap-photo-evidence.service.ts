@@ -91,18 +91,17 @@ export class ScrapPhotoEvidenceService {
     if (draft.createdByEmployeeUserId !== input.employeeId) throw new ForbiddenException('Purchase line belongs to a different assigned employee.');
     const evidence = await this.createPending(input);
     if (evidence.status !== 'PENDING') throw new ConflictException(`Evidence upload cannot be authorized from ${evidence.status}.`);
-    // Fence against a line removal or pickup transition racing the evidence lookup. Pickup mutations
-    // already increment __v; this conditional bump proves the same employee/line/lifecycle state is
-    // still active at the point where a fresh upload capability is issued.
+    // Fence against a line removal, reassignment, or pickup transition racing the evidence lookup.
+    // Scoped to the pickup's editable state, assigned employee, and active unremoved purchase line
+    // so concurrent authorizations on separate lines do not invalidate each other via __v.
     const fenceQuery: QueryFilter<Pickup> = {
       _id: pickup._id,
       status: PickupStatus.IN_PROGRESS,
-      __v: pickup.__v ?? 0,
       'assignment.employeeProfileId': String(employee._id),
       purchaseDraftLines: { $elemMatch: { lineItemId: input.lineItemId, productId: input.productId,
         createdByEmployeeUserId: input.employeeId, removedAt: null } },
     };
-    const fence = await this.pickupModel.updateOne(fenceQuery, { $inc: { __v: 1 } });
+    const fence = await this.pickupModel.updateOne(fenceQuery, { $set: { updatedAt: new Date() } });
     if (!fence.matchedCount) throw new ConflictException('Pickup or purchase line changed while upload authorization was being prepared. Refresh and retry.');
     const now = new Date();
     const publicId = `${PURCHASE_EVIDENCE_UPLOAD_FOLDER}/${input.pickupId}/${input.lineItemId}/${evidence.evidenceId}`;

@@ -32,7 +32,7 @@ import { SequenceService } from '../../common/database/sequence.service.js';
 import { SMS_SERVICE } from '../identity/sms/sms.interface.js';
 import type { ISmsService } from '../identity/sms/sms.interface.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { NotificationType } from '../notifications/schemas/notification.schema.js';
+import { NotificationAudience, NotificationType } from '../notifications/schemas/notification.schema.js';
 import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -290,6 +290,7 @@ export class PickerRequestsService {
     const body = `Our team approved your request — you can now be a part of ASLI KAATA. Your employee ID is ${profile.employeeCode}. New pickups assigned to you will appear on the Home tab.`;
     await this.notifications.notify({
       userId,
+      audience: NotificationAudience.EMPLOYEE,
       type: NotificationType.ACCOUNT_APPROVED,
       title,
       body,

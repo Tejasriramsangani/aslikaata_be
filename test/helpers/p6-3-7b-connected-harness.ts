@@ -1285,7 +1285,10 @@ export async function createIsolatedNestHttpApp(): Promise<{
       reauthenticatedAt: recentReauth ? new Date() : null,
       createdAt: new Date(),
     });
-    return jwtService.sign({ sub: userId, sessionId: sid, roles, staffRole }, { secret: 'isolated_http_secret_637b_key_123' });
+    return jwtService.sign(
+      { sub: userId, sessionId: sid, roles, staffRole },
+      { secret: 'isolated_http_secret_637b_key_123', expiresIn: '15m' },
+    );
   };
 
   return { app, tokenFor, stores: { users, sessions, adminCreds, secPolicies, riskDecisions, alerts } };

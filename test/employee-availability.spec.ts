@@ -60,7 +60,7 @@ describe('Employee-specific scheduling availability', () => {
     const { service, slotId } = build({ employeeBookings: 1, globalBookings: 2 });
     const result = await service.getEmployeeAvailability(OID(10), today);
     expect(result.timezone).toBe('Asia/Kolkata');
-    expect(result.capacity).toMatchObject({ dailyLimit: 3, dayLoad: 1, remaining: 2, employeeSlotLimit: 2 });
+    expect(result.capacity).toMatchObject({ dailyLimit: 100, dayLoad: 1, remaining: 99, employeeSlotLimit: 2 });
     expect(result.slots[0]).toMatchObject({ id: slotId, isAvailable: true, employeeBooked: 1, employeeRemaining: 1, globalBooked: 2, globalRemaining: 3 });
     expect(result.workload).toMatchObject({ scheduled: 1, completedToday: 2 });
   });

@@ -69,6 +69,12 @@ export class WeightRangeSnapshot {
 
   @Prop({ type: Number, required: true })
   maxGrams: number;
+
+  @Prop({ type: Boolean, default: false })
+  isOpenEnded?: boolean;
+
+  @Prop({ type: Number, min: 1 })
+  revision?: number;
 }
 export const WeightRangeSnapshotSchema = SchemaFactory.createForClass(WeightRangeSnapshot);
 

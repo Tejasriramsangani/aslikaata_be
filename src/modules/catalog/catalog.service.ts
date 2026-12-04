@@ -21,10 +21,10 @@ import {
   type ExistingCatalogProduct,
 } from './final-scrap-catalog.js';
 import { ScrapRate, ScrapRateDocument } from './schemas/scrap-rate.schema.js';
+import { formatTimeSlotLabel, parseTimeToMinutes } from '../../common/utils/time-slot-format.util.js';
 import { TimeSlot, TimeSlotDocument } from './schemas/time-slot.schema.js';
 import { WeightRange, WeightRangeDocument } from './schemas/weight-range.schema.js';
 import { DEFAULT_WEIGHT_RANGES } from './default-weight-ranges.js';
-import { visibleCustomerRanges } from './customer-weight-visibility.js';
 import { AppSetting, AppSettingDocument } from '../routing/schemas/app-setting.schema.js';
 import {
   CreateCategoryDto,
@@ -45,6 +45,7 @@ import { AuditLog, AuditLogDocument } from '../../common/audit/audit-log.schema.
 import { Pickup, PickupDocument } from '../pickups/schemas/pickup.schema.js';
 import { PickupStatus } from '../pickups/schemas/pickup-status.enum.js';
 import { AdminCredential } from '../identity/schemas/admin-credential.schema.js';
+import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 import {
   isCloudinaryConfigured,
   MAX_CATALOG_IMAGE_MB,
@@ -101,7 +102,29 @@ export class CatalogService implements OnModuleInit {
     private readonly pickupModel?: Model<PickupDocument>,
     @Optional() @InjectModel(AdminCredential.name)
     private readonly adminCredentialModel?: Model<AdminCredential>,
+    @Optional() private readonly realtimeGateway?: RealtimeGateway,
   ) {}
+
+  private async beginCatalogMutation(session: ClientSession, revisionKey: string): Promise<number> {
+    // A shared write serializes configuration validation and mutation across
+    // concurrent Admin requests and booking creation transactions.
+    await this.appSettingModel.findOneAndUpdate(
+      { key: 'catalogConfigurationMutationLock' },
+      { $inc: { value: 1 } },
+      { upsert: true, session, returnDocument: 'after' },
+    );
+    const revision = await this.appSettingModel.findOneAndUpdate(
+      { key: revisionKey },
+      { $inc: { value: 1 } },
+      { upsert: true, session, returnDocument: 'after' },
+    );
+    const value = Number(revision?.value);
+    return Number.isSafeInteger(value) && value > 0 ? value : 1;
+  }
+
+  private async publishCatalogMutation(catalog: 'weight-ranges' | 'time-slots', revision: number) {
+    await this.realtimeGateway?.emitCatalogConfigurationChanged(catalog, revision);
+  }
 
   private async recordCatalogAudit(
     action: string,
@@ -250,46 +273,6 @@ export class CatalogService implements OnModuleInit {
       this.logger.log(message);
     } catch (err: any) {
       this.logger.warn(`Catalog auto-seed deferred: ${err.message}`);
-    }
-  }
-
-  /**
-   * Ensures booking weight ranges and time slots exist even when categories
-   * were seeded earlier without them (common cause of empty weight step in FE).
-   */
-  async ensureWeightRangesAndSlots(): Promise<void> {
-    // Older insertMany seeds omitted isActive; public list filters isActive:true → empty UI.
-    await this.weightRangeModel.updateMany(
-      { $or: [{ isActive: { $exists: false } }, { isActive: null }] },
-      { $set: { isActive: true } },
-    );
-    await this.slotModel.updateMany(
-      { $or: [{ isActive: { $exists: false } }, { isActive: null }] },
-      { $set: { isActive: true } },
-    );
-
-    const [rangeCount, slotCount] = await Promise.all([
-      this.weightRangeModel.countDocuments(),
-      this.slotModel.countDocuments(),
-    ]);
-
-    if (rangeCount === 0) {
-      const ranges = DEFAULT_WEIGHT_RANGES;
-      await this.weightRangeModel.insertMany(ranges);
-      this.logger.log(`Seeded ${ranges.length} default weight ranges`);
-    }
-
-    if (slotCount === 0) {
-      const slots = [
-        { startTime: '09:00', endTime: '11:00', displayLabel: '9:00 AM – 11:00 AM', maxPickups: 15, displayOrder: 1, isActive: true },
-        { startTime: '11:00', endTime: '13:00', displayLabel: '11:00 AM – 1:00 PM', maxPickups: 15, displayOrder: 2, isActive: true },
-        { startTime: '13:00', endTime: '15:00', displayLabel: '1:00 PM – 3:00 PM', maxPickups: 15, displayOrder: 3, isActive: true },
-        { startTime: '15:00', endTime: '17:00', displayLabel: '3:00 PM – 5:00 PM', maxPickups: 15, displayOrder: 4, isActive: true },
-        { startTime: '17:00', endTime: '19:00', displayLabel: '5:00 PM – 7:00 PM', maxPickups: 15, displayOrder: 5, isActive: true },
-        { startTime: '19:00', endTime: '20:00', displayLabel: '7:00 PM – 8:00 PM', maxPickups: 15, displayOrder: 6, isActive: true },
-      ];
-      await this.slotModel.insertMany(slots);
-      this.logger.log(`Seeded ${slots.length} default time slots`);
     }
   }
 
@@ -1128,91 +1111,253 @@ export class CatalogService implements OnModuleInit {
   // --- Time Slots & Weight Ranges ---
 
   async createTimeSlot(dto: CreateTimeSlotDto): Promise<TimeSlotDocument> {
-    const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-    if (!time.test(dto.startTime) || !time.test(dto.endTime) || dto.startTime >= dto.endTime) throw new BadRequestException('Enter a valid start and end time.');
-    return this.transactionRunner.runInTransaction(async (session) => {
-      if (!session) throw new ConflictException('A transaction is required');
-      // Serialize concurrent slot changes on the shared configuration document.
-      await this.appSettingModel.findOneAndUpdate({ key: 'slotConfigurationVersion' }, { $inc: { value: 1 } }, { upsert: true, session, returnDocument: 'after' });
-      const overlap = await this.slotModel.findOne({ isActive: true, startTime: { $lt: dto.endTime }, endTime: { $gt: dto.startTime } }).session(session);
-      if (overlap) throw new ConflictException('The slot overlaps an existing active slot.');
+    const startMinutes = parseTimeToMinutes(dto.startTime);
+    const endMinutes = parseTimeToMinutes(dto.endTime);
+    if (startMinutes === null || endMinutes === null || startMinutes >= endMinutes) {
+      throw new BadRequestException('Enter a valid start and end time.');
+    }
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'slotConfigurationVersion');
+      const overlap = await this.slotModel.findOne({
+        isActive: true, isArchived: { $ne: true },
+        startTime: { $lt: dto.endTime }, endTime: { $gt: dto.startTime },
+      }).session(session);
+      if (overlap) throw new ConflictException(`The slot overlaps ${overlap.displayLabel || 'an existing active slot'}.`);
       const [created] = await this.slotModel.create([{
         startTime: dto.startTime,
         endTime: dto.endTime,
-        displayLabel: dto.displayLabel,
+        startMinutes,
+        endMinutes,
+        timezone: 'Asia/Kolkata',
+        displayLabel: formatTimeSlotLabel(dto.startTime, dto.endTime),
         maxPickups: dto.maxPickups ?? 10,
         displayOrder: dto.displayOrder ?? 0,
         isActive: true,
+        isArchived: false,
+        revision: 1,
       }], { session, ordered: true });
-      return created;
+      return { created, catalogRevision };
     });
+    await this.publishCatalogMutation('time-slots', result.catalogRevision);
+    return result.created;
   }
 
   async listTimeSlots(activeOnly: boolean = true): Promise<TimeSlotDocument[]> {
-    const filter = activeOnly ? { isActive: true } : {};
-    return this.slotModel.find(filter).sort({ displayOrder: 1, startTime: 1 });
+    const filter = activeOnly ? { isActive: true, isArchived: { $ne: true } } : {};
+    const slots = await this.slotModel.find(filter);
+    slots.sort((a, b) =>
+      (parseTimeToMinutes(a.startTime) ?? Number.MAX_SAFE_INTEGER) - (parseTimeToMinutes(b.startTime) ?? Number.MAX_SAFE_INTEGER) ||
+      (parseTimeToMinutes(a.endTime) ?? Number.MAX_SAFE_INTEGER) - (parseTimeToMinutes(b.endTime) ?? Number.MAX_SAFE_INTEGER) ||
+      String(a._id).localeCompare(String(b._id)),
+    );
+    for (const slot of slots) slot.displayLabel = formatTimeSlotLabel(slot.startTime, slot.endTime);
+    return slots;
+  }
+
+  async updateTimeSlot(
+    id: string,
+    dto: { startTime?: string; endTime?: string; maxPickups?: number; isActive?: boolean; isArchived?: boolean; expectedRevision?: number },
+  ): Promise<TimeSlotDocument> {
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'slotConfigurationVersion');
+      const existing = await this.slotModel.findById(id).session(session);
+      if (!existing) throw new NotFoundException(`Time slot ${id} not found`);
+      if (dto.expectedRevision !== undefined && (existing.revision ?? 1) !== dto.expectedRevision) {
+        throw new ConflictException('Time slot changed since it was loaded. Refresh and try again.');
+      }
+      const nextStart = dto.startTime ?? existing.startTime;
+      const nextEnd = dto.endTime ?? existing.endTime;
+      const startMinutes = parseTimeToMinutes(nextStart);
+      const endMinutes = parseTimeToMinutes(nextEnd);
+      if (startMinutes === null || endMinutes === null || startMinutes >= endMinutes) {
+        throw new BadRequestException('Enter a valid start and end time.');
+      }
+      const nextArchived = dto.isArchived ?? existing.isArchived;
+      if (dto.isActive === true && nextArchived) throw new BadRequestException('Unarchive this slot before activating it.');
+      const nextActive = nextArchived ? false : dto.isActive ?? existing.isActive;
+      if (nextActive && !nextArchived) {
+        const overlap = await this.slotModel.findOne({
+          _id: { $ne: existing._id }, isActive: true, isArchived: { $ne: true },
+          startTime: { $lt: nextEnd }, endTime: { $gt: nextStart },
+        }).session(session);
+        if (overlap) throw new ConflictException(`The slot overlaps ${overlap.displayLabel || 'an existing active slot'}.`);
+      }
+      existing.startTime = nextStart;
+      existing.endTime = nextEnd;
+      existing.startMinutes = startMinutes;
+      existing.endMinutes = endMinutes;
+      existing.displayLabel = formatTimeSlotLabel(nextStart, nextEnd);
+      if (dto.maxPickups !== undefined) existing.maxPickups = dto.maxPickups;
+      if (dto.isActive !== undefined) existing.isActive = dto.isActive;
+      if (dto.isArchived !== undefined) existing.isArchived = dto.isArchived;
+      existing.revision = (existing.revision ?? 1) + 1;
+      await existing.save({ session });
+      return { updated: existing, catalogRevision };
+    });
+    await this.publishCatalogMutation('time-slots', result.catalogRevision);
+    return result.updated;
+  }
+
+  async deleteTimeSlot(id: string): Promise<{ success: boolean; archived?: boolean; deleted?: boolean }> {
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'slotConfigurationVersion');
+      const existing = await this.slotModel.findById(id).session(session);
+      if (!existing) throw new NotFoundException(`Time slot ${id} not found`);
+      const refs = await this.slotModel.db.collection('pickups').countDocuments({
+        $or: [{ timeSlotId: existing._id }, { timeSlotId: String(existing._id) }],
+      }, { session });
+      if (refs > 0) {
+        existing.isActive = false;
+        existing.isArchived = true;
+        existing.revision = (existing.revision ?? 1) + 1;
+        await existing.save({ session });
+        return { result: { success: true, archived: true }, catalogRevision };
+      }
+      await this.slotModel.deleteOne({ _id: existing._id }, { session });
+      return { result: { success: true, deleted: true }, catalogRevision };
+    });
+    await this.publishCatalogMutation('time-slots', result.catalogRevision);
+    return result.result;
   }
 
   async createWeightRange(dto: CreateWeightRangeDto): Promise<WeightRangeDocument> {
-    if (dto.maxGrams <= dto.minGrams) {
-      throw new BadRequestException('maxGrams must be greater than minGrams');
-    }
-    return this.weightRangeModel.create({
-      name: dto.name,
-      displayLabel: dto.displayLabel,
-      minGrams: dto.minGrams,
-      maxGrams: dto.maxGrams,
-      displayOrder: dto.displayOrder || 0,
-      isActive: true,
+    const isOpenEnded = dto.isOpenEnded ?? dto.maxGrams === Number.MAX_SAFE_INTEGER;
+    const maxGrams = isOpenEnded ? Number.MAX_SAFE_INTEGER : dto.maxGrams;
+    this.validateWeightRange(dto.minGrams, maxGrams, isOpenEnded);
+    if (!dto.name.trim() || !dto.displayLabel.trim()) throw new BadRequestException('Enter a range name and display label.');
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'weightRangeCatalogRevision');
+      const overlap = await this.weightRangeModel.findOne({
+        isActive: true, isArchived: { $ne: true },
+        minGrams: { $lt: maxGrams }, maxGrams: { $gt: dto.minGrams },
+      }).session(session);
+      if (overlap) throw new ConflictException(`Weight range overlaps active range “${overlap.displayLabel}”. Ranges use minimum-inclusive and maximum-exclusive boundaries.`);
+      const [created] = await this.weightRangeModel.create([{
+        name: dto.name.trim(), displayLabel: dto.displayLabel.trim(), minGrams: dto.minGrams,
+        maxGrams, isOpenEnded, displayOrder: dto.displayOrder ?? 0,
+        isActive: true, isArchived: false, revision: 1,
+      }], { session, ordered: true });
+      return { created, catalogRevision };
     });
+    await this.publishCatalogMutation('weight-ranges', result.catalogRevision);
+    return result.created;
   }
 
   async updateWeightRange(id: string, dto: UpdateWeightRangeDto): Promise<WeightRangeDocument> {
-    const existing = await this.weightRangeModel.findById(id);
-    if (!existing) {
-      throw new NotFoundException(`Weight range ${id} not found`);
-    }
-
-    const nextMin = dto.minGrams ?? existing.minGrams;
-    const nextMax = dto.maxGrams ?? existing.maxGrams;
-    if (nextMax <= nextMin) {
-      throw new BadRequestException('maxGrams must be greater than minGrams');
-    }
-
-    if (dto.name !== undefined) existing.name = dto.name;
-    if (dto.displayLabel !== undefined) existing.displayLabel = dto.displayLabel;
-    if (dto.minGrams !== undefined) existing.minGrams = dto.minGrams;
-    if (dto.maxGrams !== undefined) existing.maxGrams = dto.maxGrams;
-    if (dto.displayOrder !== undefined) existing.displayOrder = dto.displayOrder;
-    if (dto.isActive !== undefined) existing.isActive = dto.isActive;
-    await existing.save();
-    return existing;
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'weightRangeCatalogRevision');
+      const existing = await this.weightRangeModel.findById(id).session(session);
+      if (!existing) throw new NotFoundException(`Weight range ${id} not found`);
+      if (dto.expectedRevision !== undefined && (existing.revision ?? 1) !== dto.expectedRevision) {
+        throw new ConflictException('Weight range changed since it was loaded. Refresh and try again.');
+      }
+      const openEnded = dto.isOpenEnded ?? (dto.maxGrams === Number.MAX_SAFE_INTEGER || (dto.maxGrams === undefined && (existing.isOpenEnded || existing.maxGrams === Number.MAX_SAFE_INTEGER)));
+      if (!openEnded && dto.isOpenEnded === false && dto.maxGrams === undefined && (existing.isOpenEnded || existing.maxGrams === Number.MAX_SAFE_INTEGER)) {
+        throw new BadRequestException('Enter a maximum weight when changing an open-ended range to a bounded range.');
+      }
+      if (dto.isOpenEnded === true && dto.maxGrams !== undefined && dto.maxGrams !== Number.MAX_SAFE_INTEGER) {
+        throw new BadRequestException('Open-ended ranges must use the canonical maximum weight value.');
+      }
+      const nextMin = dto.minGrams ?? existing.minGrams;
+      const nextMax = openEnded ? Number.MAX_SAFE_INTEGER : dto.maxGrams ?? existing.maxGrams;
+      this.validateWeightRange(nextMin, nextMax, openEnded);
+      if (dto.displayLabel !== undefined && !dto.displayLabel.trim()) throw new BadRequestException('Display label cannot be empty.');
+      const nextArchived = dto.isArchived ?? existing.isArchived;
+      if (dto.isActive === true && nextArchived) throw new BadRequestException('Unarchive this range before activating it.');
+      const nextActive = nextArchived ? false : dto.isActive ?? existing.isActive;
+      if (nextActive && !nextArchived) {
+        const overlap = await this.weightRangeModel.findOne({
+          _id: { $ne: existing._id }, isActive: true, isArchived: { $ne: true },
+          minGrams: { $lt: nextMax }, maxGrams: { $gt: nextMin },
+        }).session(session);
+        if (overlap) throw new ConflictException(`Weight range overlaps active range “${overlap.displayLabel}”. Ranges use minimum-inclusive and maximum-exclusive boundaries.`);
+      }
+      if (dto.name !== undefined) existing.name = dto.name.trim();
+      if (dto.displayLabel !== undefined) existing.displayLabel = dto.displayLabel.trim();
+      existing.minGrams = nextMin;
+      existing.maxGrams = nextMax;
+      existing.isOpenEnded = openEnded;
+      if (dto.displayOrder !== undefined) existing.displayOrder = dto.displayOrder;
+      existing.isActive = nextActive;
+      existing.isArchived = nextArchived;
+      existing.revision = (existing.revision ?? 1) + 1;
+      await existing.save({ session });
+      return { updated: existing, catalogRevision };
+    });
+    await this.publishCatalogMutation('weight-ranges', result.catalogRevision);
+    return result.updated;
   }
 
-  async deleteWeightRange(id: string): Promise<{ success: boolean }> {
-    const existing = await this.weightRangeModel.findById(id);
-    if (!existing) {
-      throw new NotFoundException(`Weight range ${id} not found`);
-    }
-    // Soft-delete so historical pickup snapshots remain valid
-    existing.isActive = false;
-    await existing.save();
-    return { success: true };
+  async deleteWeightRange(id: string): Promise<{ success: boolean; archived?: boolean; deleted?: boolean }> {
+    const result = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'weightRangeCatalogRevision');
+      const existing = await this.weightRangeModel.findById(id).session(session);
+      if (!existing) throw new NotFoundException(`Weight range ${id} not found`);
+      const refs = await this.weightRangeModel.db.collection('pickups').countDocuments({
+        $or: [{ estimatedWeightRangeId: existing._id }, { estimatedWeightRangeId: String(existing._id) }],
+      }, { session });
+      if (refs > 0) {
+        existing.isActive = false;
+        existing.isArchived = true;
+        existing.revision = (existing.revision ?? 1) + 1;
+        await existing.save({ session });
+        return { result: { success: true, archived: true }, catalogRevision };
+      }
+      await this.weightRangeModel.deleteOne({ _id: existing._id }, { session });
+      return { result: { success: true, deleted: true }, catalogRevision };
+    });
+    await this.publishCatalogMutation('weight-ranges', result.catalogRevision);
+    return result.result;
   }
 
   async listWeightRanges(activeOnly: boolean = true): Promise<WeightRangeDocument[]> {
-    await this.ensureWeightRangesAndSlots();
-    const filter = activeOnly ? { isActive: true } : {};
-    return this.weightRangeModel.find(filter).sort({ displayOrder: 1, minGrams: 1 });
+    const filter = activeOnly ? { isActive: true, isArchived: { $ne: true } } : {};
+    return this.weightRangeModel.find(filter).sort({ minGrams: 1, maxGrams: 1, _id: 1 });
+  }
+
+  private validateWeightRange(minGrams: number, maxGrams: number, isOpenEnded: boolean) {
+    if (!Number.isSafeInteger(minGrams) || minGrams < 0) throw new BadRequestException('Minimum weight must be a non-negative whole gram value.');
+    if (!Number.isSafeInteger(maxGrams) || maxGrams <= minGrams) throw new BadRequestException('Maximum weight must be greater than minimum weight.');
+    if (minGrams % 100 !== 0 || (!isOpenEnded && maxGrams % 100 !== 0)) {
+      throw new BadRequestException('Weight range values must use supported 0.1 kg precision.');
+    }
+    if (isOpenEnded !== (maxGrams === Number.MAX_SAFE_INTEGER)) {
+      throw new BadRequestException('Open-ended ranges must use the canonical maximum weight value.');
+    }
+  }
+
+  async getWeightRangeConflictReport() {
+    const ranges = await this.weightRangeModel.find({ isActive: true, isArchived: { $ne: true } })
+      .sort({ minGrams: 1, maxGrams: 1, _id: 1 }).lean();
+    const conflicts: Array<{ first: Record<string, unknown>; second: Record<string, unknown> }> = [];
+    for (let left = 0; left < ranges.length; left += 1) {
+      for (let right = left + 1; right < ranges.length; right += 1) {
+        const a = ranges[left]!;
+        const b = ranges[right]!;
+        if (a.minGrams < b.maxGrams && a.maxGrams > b.minGrams) {
+          const summarize = (range: typeof a) => ({ id: String(range._id), label: range.displayLabel, minGrams: range.minGrams, maxGrams: range.maxGrams });
+          conflicts.push({ first: summarize(a), second: summarize(b) });
+        }
+      }
+    }
+    return {
+      applicableScope: 'GLOBAL',
+      boundarySemantics: '[minimum, maximum): the minimum is included and the maximum is excluded, so adjacent ranges may share a boundary.',
+      activeRangeCount: ranges.length,
+      conflicts,
+      remediationPlan: conflicts.length
+        ? ['Review each reported pair with operations.', 'Choose the approved boundary and label for each range.', 'Edit or deactivate one range at a time; no records are changed by this report.', 'Re-run the report and confirm there are no remaining conflicts.']
+        : ['No overlapping active ranges were found.'],
+    };
   }
 
   /** Explicitly upgrades only the known legacy catalog, preserving legacy IDs for older clients. */
   async migrateDefaultWeightRanges(): Promise<{ migrated: boolean }> {
-    return this.transactionRunner.runInTransaction(async (session) => {
-      if (!session) throw new ConflictException('A transaction is required');
+    const outcome = await this.transactionRunner.runInTransaction(async (session) => {
+      const catalogRevision = await this.beginCatalogMutation(session, 'weightRangeCatalogRevision');
       const marker = 'weightRangesSevenV1';
       const already = await this.appSettingModel.findOne({ key: marker }).session(session).lean();
-      if (already?.value === true) return { migrated: false };
+      if (already?.value === true) return { migrated: false, catalogRevision: null as number | null };
       const ranges = await this.weightRangeModel.find({ isActive: true }).session(session).lean();
       const legacy = ranges.find((r) => r.name === 'BULK' && r.minGrams === 50000 && r.maxGrams === 10000000);
       const firstFour = DEFAULT_WEIGHT_RANGES.slice(0, 4);
@@ -1220,9 +1365,12 @@ export class CatalogService implements OnModuleInit {
         throw new ConflictException('Catalog differs from the supported five-range configuration; review it before migrating.');
       }
       await this.appSettingModel.create([{ key: marker, value: true, description: 'Seven ranges enabled; legacy BULK remains available by ID' }], { session, ordered: true });
+      await this.weightRangeModel.updateOne({ _id: legacy._id }, { $set: { isActive: false, isArchived: true }, $inc: { revision: 1 } }, { session, runValidators: true });
       await this.weightRangeModel.insertMany(DEFAULT_WEIGHT_RANGES.slice(4), { session });
-      return { migrated: true };
+      return { migrated: true, catalogRevision };
     });
+    if (outcome.catalogRevision !== null) await this.publishCatalogMutation('weight-ranges', outcome.catalogRevision);
+    return { migrated: outcome.migrated };
   }
 
   private async getBulkLimitKg(): Promise<number> {
@@ -1232,31 +1380,23 @@ export class CatalogService implements OnModuleInit {
     return Number.isFinite(n) && n >= 0 ? n : DEFAULT_BULK_LIMIT_KG;
   }
 
-  /** Legacy catalogs use this setting; complete seven-range catalogs expose every range. */
-  private async getShowBulkRanges(): Promise<boolean> {
-    const setting = await this.appSettingModel.findOne({ key: 'showBulkRanges' }).lean();
-    return setting?.value === true;
-  }
-
-  /**
-   * Customer booking payload: ranges + which ones count as bulk
-   * (minKg >= admin bulkLimitKg threshold).
-   */
+  /** Customer booking catalog. Every active global range is returned in numerical order. */
   async listCustomerWeightRanges(): Promise<{
     bulkLimitKg: number;
+    catalogRevision: number;
     ranges: Array<Record<string, any>>;
   }> {
-    const [allRanges, bulkLimitKg, showBulk, migration] = await Promise.all([
+    const [allRanges, bulkLimitKg, revisionSetting] = await Promise.all([
       this.listWeightRanges(true),
       this.getBulkLimitKg(),
-      this.getShowBulkRanges(),
-      this.appSettingModel.findOne({ key: 'weightRangesSevenV1' }).lean(),
+      this.appSettingModel.findOne({ key: 'weightRangeCatalogRevision' }).lean(),
     ]);
-    const ranges = visibleCustomerRanges(allRanges, showBulk, migration?.value === true);
+    const catalogRevision = Number(revisionSetting?.value);
 
     return {
       bulkLimitKg,
-      ranges: ranges.map((r) => {
+      catalogRevision: Number.isSafeInteger(catalogRevision) && catalogRevision >= 0 ? catalogRevision : 0,
+      ranges: allRanges.map((r) => {
         const minKg = (r.minGrams || 0) / 1000;
         const maxKg = (r.maxGrams || 0) / 1000;
         const isBulk = minKg >= bulkLimitKg;
@@ -1267,6 +1407,9 @@ export class CatalogService implements OnModuleInit {
           displayLabel: r.displayLabel,
           minGrams: r.minGrams,
           maxGrams: r.maxGrams,
+          isOpenEnded: r.isOpenEnded === true || r.maxGrams === Number.MAX_SAFE_INTEGER,
+          revision: r.revision ?? 1,
+          scope: 'GLOBAL',
           minKg,
           maxKg,
           displayOrder: r.displayOrder,
@@ -1373,7 +1516,6 @@ export class CatalogService implements OnModuleInit {
         ? `Final catalog reconciled: 5 categories, 43 active products; ${archivedProducts} obsolete products archived; existing rates preserved and no rates invented.`
         : 'Final catalog already reconciled: 5 categories, 43 active products; no changes made.';
     });
-    await this.ensureWeightRangesAndSlots();
     return result;
   }
 
@@ -1387,9 +1529,8 @@ export class CatalogService implements OnModuleInit {
     }
   }
   /**
-   * Seeds initial categories, products, rates, slots, and ranges if DB is empty.
-   * Kept for the admin "Seed catalog" action — it now completes missing entries
-   * instead of refusing when the catalog is partially populated.
+   * Reconciles the scrap category and product catalog only. Weight ranges and
+   * time slots remain Admin-managed and are never recreated by this action.
    */
   async seedDefaultCatalog(systemUserId: string): Promise<string> {
     return this.ensureDefaultCatalog(systemUserId);

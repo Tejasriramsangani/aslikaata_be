@@ -1,3 +1,5 @@
+import { validateSessionConfiguration } from '../../modules/identity/session-policy.js';
+
 /**
  * Boot-time check for the single `.env` file. The app takes every secret and connection string from
  * there only (no built-in fallbacks), so a missing value stops startup with a clear message instead of
@@ -10,6 +12,10 @@ const REQUIRED = [
 ] as const;
 
 export function validateEnv(config: Record<string, unknown>): Record<string, unknown> {
+  validateSessionConfiguration((name) => {
+    const value = config[name];
+    return value == null ? undefined : String(value);
+  });
   const missing = REQUIRED.filter(([key]) => !String(config[key] ?? '').trim());
   if (missing.length) {
     throw new Error(

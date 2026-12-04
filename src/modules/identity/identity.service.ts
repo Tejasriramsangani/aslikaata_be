@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, isValidObjectId } from 'mongoose';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
@@ -36,6 +37,26 @@ import { isStaffRole } from '../../common/decorators/staff-access.decorator.js';
 import { Division, DivisionDocument } from '../routing/schemas/division.schema.js';
 import { AuditLog, AuditLogDocument } from '../../common/audit/audit-log.schema.js';
 import { TransactionRunner } from '../../common/database/transaction-runner.js';
+import {
+  getAccessTokenExpiresIn,
+  getSessionPolicy,
+  resolveSessionRole,
+  sessionDeadlines,
+  SESSION_ACTIVITY_MIN_WRITE_INTERVAL_MS,
+  type IdentitySessionRole,
+} from './session-policy.js';
+
+const REFRESH_RESPONSE_RECOVERY_WINDOW_MS = 2 * 60_000;
+
+interface SessionLineage {
+  familyId?: string;
+  sessionRole: IdentitySessionRole;
+  familyCreatedAt?: Date;
+  lastActivityAt?: Date;
+  absoluteExpiresAt?: Date;
+  expiresAt?: Date;
+  reauthenticatedAt?: Date | null;
+}
 
 @Injectable()
 export class IdentityService implements OnModuleInit {
@@ -364,7 +385,9 @@ export class IdentityService implements OnModuleInit {
     }
 
     // Generate Token Pair & Session
-    const tokens = await this.createSession(user, dto.deviceInfo);
+    const tokens = await this.createSession(user, dto.deviceInfo, {
+      sessionRole: dto.requestedRole === UserRole.EMPLOYEE ? 'EMPLOYEE' : 'CUSTOMER',
+    });
 
     return {
       accessToken: tokens.accessToken,
@@ -383,8 +406,11 @@ export class IdentityService implements OnModuleInit {
    */
   async refreshSession(dto: RefreshTokenDto): Promise<{ accessToken: string; refreshToken: string }> {
     const refreshTokenHash = CryptoUtil.hashSha256(dto.refreshToken);
+    // Legacy clients omit requestId; deriving a stable value from the presented
+    // refresh token preserves safe recovery for already-installed applications.
+    const requestIdHash = CryptoUtil.hashSha256(dto.requestId || `legacy:${refreshTokenHash}`);
 
-    const session = await this.sessionModel.findOne({ refreshTokenHash });
+    const session = await this.sessionModel.findOne({ refreshTokenHash }).exec();
 
     if (!session) {
       throw new UnauthorizedException('Invalid refresh token');
@@ -392,25 +418,255 @@ export class IdentityService implements OnModuleInit {
 
     // Reuse detection: if this session was already revoked, someone is reusing a compromised token
     if (session.revokedAt) {
+      const withinRecoveryWindow = Date.now() - session.revokedAt.getTime() <= REFRESH_RESPONSE_RECOVERY_WINDOW_MS;
+      if (withinRecoveryWindow && session.refreshRequestIdHash === requestIdHash &&
+          session.refreshResponseCiphertext && session.refreshSuccessorSessionId) {
+        return this.recoverRefreshResponse(session);
+      }
       this.logger.warn(`Potential token reuse detected for session family ${session.familyId}! Revoking family.`);
       await this.sessionModel.updateMany({ familyId: session.familyId }, { revokedAt: new Date() });
       throw new UnauthorizedException('Security alert: Token reuse detected. Please log in again.');
     }
 
-    if (session.expiresAt < new Date()) {
+    const now = new Date();
+    if (session.expiresAt <= now) {
       throw new UnauthorizedException('Refresh token has expired. Please log in again.');
     }
 
-    // Revoke old session and issue new one in same family
-    session.revokedAt = new Date();
-    await session.save();
-
     const user = await this.userModel.findById(session.userId);
     if (!user || user.status !== UserStatus.ACTIVE) {
+      await this.sessionModel.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: now } });
       throw new UnauthorizedException('User account no longer active');
     }
 
-    return this.createSession(user, session.deviceInfo, session.familyId);
+    const sessionRole = resolveSessionRole(session.sessionRole, user.roles);
+    if (!sessionRole) {
+      await this.sessionModel.updateMany(
+        { familyId: session.familyId, revokedAt: null },
+        { $set: { revokedAt: now } },
+      );
+      throw new UnauthorizedException('This older multi-role session must be reauthenticated.');
+    }
+    if (!user.roles.includes(sessionRole as UserRole)) {
+      await this.sessionModel.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: now } });
+      throw new UnauthorizedException('The account no longer has access to this app.');
+    }
+    if (sessionRole === 'EMPLOYEE') {
+      try {
+        const employee = await this.assertEmployeeAccount(user.mobile);
+        if (String(employee._id) !== String(user._id)) {
+          throw new UnauthorizedException('Employee access is no longer active.');
+        }
+      } catch (error) {
+        if (error instanceof NotFoundException || error instanceof ForbiddenException || error instanceof UnauthorizedException) {
+          await this.sessionModel.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: now } });
+          throw new UnauthorizedException('Employee access is no longer active. Please sign in again.');
+        }
+        throw error;
+      }
+    } else if (sessionRole === 'ADMIN') {
+      const admin = await this.adminModel.findOne({ userId: String(user._id) }).select('role').lean().exec();
+      if (!admin || !isStaffRole(admin.role)) {
+        await this.sessionModel.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: now } });
+        throw new UnauthorizedException('Administrator access is no longer active.');
+      }
+    }
+
+    // Older session rows lack the policy fields. Their issue time is the only trustworthy
+    // inactivity baseline; the first rotation writes a fixed family deadline and carries it
+    // forward so repeated refreshes cannot restart the absolute lifetime.
+    const familyCreatedAt = session.familyCreatedAt ?? session.createdAt ?? now;
+    const legacyActivityAt = session.lastActivityAt ?? familyCreatedAt;
+    const policy = getSessionPolicy(sessionRole, (key) => this.configService.get<string>(key));
+    const calculated = sessionDeadlines(sessionRole, familyCreatedAt, legacyActivityAt,
+      (key) => this.configService.get<string>(key));
+    const absoluteExpiresAt = session.absoluteExpiresAt && session.absoluteExpiresAt < calculated.absoluteExpiresAt
+      ? session.absoluteExpiresAt
+      : calculated.absoluteExpiresAt;
+    const idleExpiry = new Date(legacyActivityAt.getTime() + policy.inactivityMs);
+    const expiresAt = new Date(Math.min(session.expiresAt.getTime(), idleExpiry.getTime(), absoluteExpiresAt.getTime()));
+    if (expiresAt <= now || absoluteExpiresAt <= now) {
+      await this.sessionModel.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: now } });
+      throw new UnauthorizedException('Session expired. Please sign in again.');
+    }
+
+    // Create the successor before consuming the old row. Its raw refresh token exists only
+    // in this stack frame; the database stores a hash. If this process exits before the CAS,
+    // the unreachable row expires naturally and no credential was returned.
+    const tokens = await this.createSession(user, session.deviceInfo, {
+      familyId: session.familyId,
+      sessionRole,
+      familyCreatedAt,
+      lastActivityAt: legacyActivityAt,
+      absoluteExpiresAt,
+      expiresAt,
+      reauthenticatedAt: session.reauthenticatedAt ?? null,
+    });
+    const successor = await this.sessionModel.findOne({ refreshTokenHash: CryptoUtil.hashSha256(tokens.refreshToken) }).exec();
+    if (!successor) throw new UnauthorizedException('Unable to complete session rotation. Please sign in again.');
+    const responseCiphertext = this.encryptRefreshResponse(tokens);
+
+    // Atomic consume plus encrypted replay response makes a lost HTTP response recoverable.
+    let consumed: SessionDocument | null;
+    try {
+      consumed = await this.sessionModel.findOneAndUpdate(
+        { _id: session._id, refreshTokenHash, revokedAt: null, expiresAt: { $gt: now } },
+        { $set: {
+          revokedAt: now,
+          sessionRole,
+          familyCreatedAt,
+          absoluteExpiresAt,
+          lastActivityAt: legacyActivityAt,
+          expiresAt,
+          refreshRequestIdHash: requestIdHash,
+          refreshResponseCiphertext: responseCiphertext,
+          refreshSuccessorSessionId: successor._id,
+        } },
+        { new: true },
+      ).exec();
+    } catch (error) {
+      // A network error may occur after MongoDB committed the CAS. Re-read and
+      // recover only if that exact request was consumed; otherwise discard the
+      // unreachable candidate. If the read also fails, leave it to TTL cleanup.
+      try {
+        const latest = await this.sessionModel.findById(session._id).exec();
+        if (latest?.revokedAt && latest.refreshRequestIdHash === requestIdHash &&
+            latest.refreshResponseCiphertext && latest.refreshSuccessorSessionId) {
+          return this.recoverRefreshResponse(latest);
+        }
+        await this.sessionModel.deleteOne({ _id: successor._id, refreshTokenHash: CryptoUtil.hashSha256(tokens.refreshToken) }).exec();
+      } catch {
+        // Do not risk removing the live successor when the CAS result is unknown.
+      }
+      throw error;
+    }
+    if (!consumed) {
+      await this.sessionModel.deleteOne({ _id: successor._id, refreshTokenHash: CryptoUtil.hashSha256(tokens.refreshToken) }).exec();
+      const latest = await this.sessionModel.findById(session._id).exec();
+      if (latest?.revokedAt) {
+        if (latest.refreshRequestIdHash === requestIdHash && latest.refreshResponseCiphertext && latest.refreshSuccessorSessionId) {
+          return this.recoverRefreshResponse(latest);
+        }
+        this.logger.warn(`Potential token reuse detected for session family ${session.familyId}; revoking family.`);
+        await this.sessionModel.updateMany({ familyId: session.familyId }, { $set: { revokedAt: now } });
+      }
+      throw new UnauthorizedException('Refresh token is no longer active. Please sign in again.');
+    }
+
+    return tokens;
+  }
+
+  private refreshRecoveryKey(): Buffer {
+    const secret = this.configService.get<string>('JWT_ACCESS_SECRET');
+    if (!secret) throw new Error('JWT_ACCESS_SECRET is required for refresh response recovery.');
+    return createHash('sha256').update('asli-kaata-refresh-recovery-v1\0').update(secret).digest();
+  }
+
+  private encryptRefreshResponse(tokens: { accessToken: string; refreshToken: string }): string {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.refreshRecoveryKey(), nonce);
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify(tokens), 'utf8'), cipher.final()]);
+    return ['v1', nonce.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.');
+  }
+
+  private async recoverRefreshResponse(session: SessionDocument): Promise<{ accessToken: string; refreshToken: string }> {
+    const now = new Date();
+    const successor = session.refreshSuccessorSessionId
+      ? await this.sessionModel.findById(session.refreshSuccessorSessionId).exec()
+      : null;
+    if (!successor || successor.revokedAt || successor.expiresAt <= now) {
+      throw new UnauthorizedException('Session rotation already advanced. Use the current session or sign in again.');
+    }
+    try {
+      const [version, nonceText, tagText, ciphertextText] = String(session.refreshResponseCiphertext || '').split('.');
+      if (version !== 'v1' || !nonceText || !tagText || !ciphertextText) throw new Error('Invalid response cache');
+      const decipher = createDecipheriv('aes-256-gcm', this.refreshRecoveryKey(), Buffer.from(nonceText, 'base64url'));
+      decipher.setAuthTag(Buffer.from(tagText, 'base64url'));
+      const plaintext = Buffer.concat([
+        decipher.update(Buffer.from(ciphertextText, 'base64url')),
+        decipher.final(),
+      ]).toString('utf8');
+      const tokens = JSON.parse(plaintext) as { accessToken?: unknown; refreshToken?: unknown };
+      if (typeof tokens.accessToken !== 'string' || typeof tokens.refreshToken !== 'string' ||
+          CryptoUtil.hashSha256(tokens.refreshToken) !== successor.refreshTokenHash) {
+        throw new Error('Invalid response cache payload');
+      }
+      return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
+    } catch {
+      throw new UnauthorizedException('Session recovery is unavailable. Please sign in again.');
+    }
+  }
+
+  async recordSessionActivity(actor: { userId: string; sessionId?: string; roles?: string[] }): Promise<{
+    recorded: boolean;
+    expiresAt: string;
+    absoluteExpiresAt: string;
+  }> {
+    if (!actor.sessionId || !isValidObjectId(actor.sessionId)) {
+      throw new UnauthorizedException('An active session is required.');
+    }
+    const now = new Date();
+    const session = await this.sessionModel.findOne({
+      _id: actor.sessionId,
+      userId: actor.userId,
+      revokedAt: null,
+      expiresAt: { $gt: now },
+    }).exec();
+    if (!session) throw new UnauthorizedException('Session expired. Please sign in again.');
+
+    const sessionRole = resolveSessionRole(session.sessionRole, actor.roles);
+    if (!sessionRole) throw new UnauthorizedException('This older multi-role session must be reauthenticated.');
+    const familyCreatedAt = session.familyCreatedAt ?? session.createdAt ?? now;
+    const policy = getSessionPolicy(sessionRole, (key) => this.configService.get<string>(key));
+    const calculated = sessionDeadlines(sessionRole, familyCreatedAt, now,
+      (key) => this.configService.get<string>(key));
+    const absoluteExpiresAt = session.absoluteExpiresAt && session.absoluteExpiresAt < calculated.absoluteExpiresAt
+      ? session.absoluteExpiresAt
+      : calculated.absoluteExpiresAt;
+    const expiresAt = new Date(Math.min(now.getTime() + policy.inactivityMs, absoluteExpiresAt.getTime()));
+    if (absoluteExpiresAt <= now || expiresAt <= now) {
+      throw new UnauthorizedException('Session expired. Please sign in again.');
+    }
+
+    const previousActivityAt = session.lastActivityAt ?? familyCreatedAt;
+    if (now.getTime() - previousActivityAt.getTime() < SESSION_ACTIVITY_MIN_WRITE_INTERVAL_MS) {
+      return { recorded: false, expiresAt: session.expiresAt.toISOString(), absoluteExpiresAt: absoluteExpiresAt.toISOString() };
+    }
+
+    const updated = await this.sessionModel.findOneAndUpdate(
+      {
+        _id: session._id,
+        userId: actor.userId,
+        revokedAt: null,
+        expiresAt: { $gt: now },
+        $or: [
+          { lastActivityAt: null },
+          { lastActivityAt: { $lte: new Date(now.getTime() - SESSION_ACTIVITY_MIN_WRITE_INTERVAL_MS) } },
+        ],
+      },
+      { $set: { sessionRole, familyCreatedAt, lastActivityAt: now, absoluteExpiresAt, expiresAt } },
+      { new: true },
+    ).exec();
+    if (updated) return { recorded: true, expiresAt: updated.expiresAt.toISOString(), absoluteExpiresAt: absoluteExpiresAt.toISOString() };
+
+    // Another request may have recorded activity at the same time. Re-read the current
+    // row; never let concurrent activity requests write more often than the server limit.
+    const latest = await this.sessionModel.findById(session._id).exec();
+    if (!latest || latest.revokedAt || latest.expiresAt <= new Date()) {
+      throw new UnauthorizedException('Session expired. Please sign in again.');
+    }
+    const latestRole = resolveSessionRole(latest.sessionRole, actor.roles);
+    if (!latestRole) throw new UnauthorizedException('This older multi-role session must be reauthenticated.');
+    const latestFamilyCreatedAt = latest.familyCreatedAt ?? latest.createdAt ?? now;
+    const latestDeadlines = sessionDeadlines(latestRole, latestFamilyCreatedAt, latest.lastActivityAt ?? latestFamilyCreatedAt,
+      (key) => this.configService.get<string>(key));
+    return {
+      recorded: false,
+      expiresAt: latest.expiresAt.toISOString(),
+      absoluteExpiresAt: (latest.absoluteExpiresAt && latest.absoluteExpiresAt < latestDeadlines.absoluteExpiresAt
+        ? latest.absoluteExpiresAt
+        : latestDeadlines.absoluteExpiresAt).toISOString(),
+    };
   }
 
   /**
@@ -466,7 +722,7 @@ export class IdentityService implements OnModuleInit {
       throw new ForbiddenException('Administrator account is disabled or unauthorized.');
     }
 
-    const tokens = await this.createSession(user);
+    const tokens = await this.createSession(user, undefined, { sessionRole: 'ADMIN' });
 
     return {
       accessToken: tokens.accessToken,
@@ -662,32 +918,65 @@ export class IdentityService implements OnModuleInit {
     return { loggedOut: true };
   }
 
+  /** Revokes by possession of the refresh token so a simultaneous refresh cannot resurrect logout. */
+  async logoutByRefreshToken(refreshToken: string): Promise<{ loggedOut: boolean }> {
+    if (typeof refreshToken !== 'string' || !refreshToken) return { loggedOut: true };
+    const session = await this.sessionModel.findOne({ refreshTokenHash: CryptoUtil.hashSha256(refreshToken) }).exec();
+    if (session) {
+      await this.sessionModel.updateMany(
+        { familyId: session.familyId, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+      );
+    }
+    return { loggedOut: true };
+  }
+
   /**
    * Helper to create a new session and issue dual JWT tokens.
    */
   private async createSession(
     user: UserDocument,
     deviceInfo?: Record<string, any>,
-    existingFamilyId?: string,
+    lineage?: SessionLineage,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const familyId = existingFamilyId || uuidv4();
+    const now = new Date();
+    const familyId = lineage?.familyId || uuidv4();
+    const sessionRole = lineage?.sessionRole || resolveSessionRole(undefined, user.roles);
+    if (!sessionRole || !user.roles.includes(sessionRole as UserRole)) {
+      throw new UnauthorizedException('The selected app role is no longer available. Please sign in again.');
+    }
+    const familyCreatedAt = lineage?.familyCreatedAt || now;
+    const lastActivityAt = lineage?.lastActivityAt || now;
+    const configuredPolicy = getSessionPolicy(sessionRole, (key) => this.configService.get<string>(key));
+    const policyDeadlines = sessionDeadlines(sessionRole, familyCreatedAt, lastActivityAt,
+      (key) => this.configService.get<string>(key));
+    const absoluteExpiresAt = lineage?.absoluteExpiresAt && lineage.absoluteExpiresAt < policyDeadlines.absoluteExpiresAt
+      ? lineage.absoluteExpiresAt
+      : policyDeadlines.absoluteExpiresAt;
+    const idleExpiry = new Date(lastActivityAt.getTime() + configuredPolicy.inactivityMs);
+    const policyExpiry = Math.min(idleExpiry.getTime(), absoluteExpiresAt.getTime());
+    const expiresAt = new Date(lineage?.expiresAt
+      ? Math.min(lineage.expiresAt.getTime(), policyExpiry)
+      : policyExpiry);
     const rawRefreshToken = `${uuidv4()}-${uuidv4()}`;
     const refreshTokenHash = CryptoUtil.hashSha256(rawRefreshToken);
-
-    const refreshExpiresInDays = 30;
-    const expiresAt = new Date(Date.now() + refreshExpiresInDays * 24 * 60 * 60 * 1000);
 
     const session = await this.sessionModel.create({
       userId: user._id.toString(),
       refreshTokenHash,
       familyId,
+      sessionRole,
+      familyCreatedAt,
+      lastActivityAt,
+      absoluteExpiresAt,
       deviceInfo: deviceInfo || {},
       expiresAt,
+      reauthenticatedAt: lineage?.reauthenticatedAt ?? null,
     });
 
     // Staff role claim: used by the websocket gateway (REST re-reads it from the database).
     let staffRole: string | undefined;
-    if (user.roles.includes(UserRole.ADMIN)) {
+    if (sessionRole === 'ADMIN') {
       const cred = await this.adminModel.findOne({ userId: user._id.toString() }).select('role').lean();
       if (cred && isStaffRole(cred.role)) staffRole = cred.role;
     }
@@ -695,7 +984,7 @@ export class IdentityService implements OnModuleInit {
     const payload = {
       sub: user._id.toString(),
       mobile: user.mobile,
-      roles: user.roles,
+      roles: [sessionRole],
       sessionId: session._id.toString(),
       ...(staffRole ? { staffRole } : {}),
     };
@@ -704,7 +993,7 @@ export class IdentityService implements OnModuleInit {
     const audience = this.configService.get<string>('JWT_AUDIENCE')?.trim();
     const accessToken = this.jwtService.sign(payload, {
       secret: this.configService.get<string>('JWT_ACCESS_SECRET'),
-      expiresIn: (this.configService.get<string>('JWT_ACCESS_EXPIRES_IN', '15m')) as any,
+      expiresIn: getAccessTokenExpiresIn(this.configService.get<string>('JWT_ACCESS_EXPIRES_IN', '15m')) as any,
       algorithm: 'HS256',
       ...(issuer ? { issuer } : {}),
       ...(audience ? { audience } : {}),

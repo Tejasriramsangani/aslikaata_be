@@ -96,6 +96,32 @@ export class HolidayService implements OnModuleInit {
     return false;
   }
 
+  async getHolidayDates(dates: string[], vehicleId?: string, divisionId?: string): Promise<Set<string>> {
+    const uniqueDates = [...new Set(dates)];
+    if (!uniqueDates.length) return new Set();
+
+    const holidays = await this.holidayModel
+      .find({ date: { $in: uniqueDates } })
+      .select('date scope vehicleIds divisionIds')
+      .lean();
+
+    const firstHolidayByDate = new Map<string, typeof holidays[number]>();
+    for (const holiday of holidays) {
+      if (!firstHolidayByDate.has(holiday.date)) firstHolidayByDate.set(holiday.date, holiday);
+    }
+
+    return new Set([...firstHolidayByDate].filter(([, holiday]) => {
+      if (holiday.scope === HolidayScope.ALL) return true;
+      if (holiday.scope === HolidayScope.VEHICLES && vehicleId) {
+        return (holiday.vehicleIds || []).some((id) => id.toString() === vehicleId);
+      }
+      if (holiday.scope === HolidayScope.DIVISIONS && divisionId) {
+        return (holiday.divisionIds || []).some((id) => id.toString() === divisionId);
+      }
+      return false;
+    }).map(([date]) => date));
+  }
+
   /**
    * Calculates how many route runs and pickups will be affected before saving a holiday.
    */

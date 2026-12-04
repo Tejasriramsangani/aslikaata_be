@@ -308,6 +308,16 @@ export class PickupsController {
   }
 
   @Roles(UserRole.EMPLOYEE)
+  @Post('employee/pickups/:id/purchase-lines/batch')
+  async createDraftPurchaseLinesBatch(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') pickupId: string,
+    @Body() body: { items: Array<{ productId: string; idempotencyKey: string }> },
+  ) {
+    return this.pickupsService.createDraftPurchaseLinesBatch(pickupId, user.userId, body?.items || []);
+  }
+
+  @Roles(UserRole.EMPLOYEE)
   @Delete('employee/pickups/:id/purchase-lines/:lineItemId')
   async removeDraftPurchaseLine(@CurrentUser() user: CurrentUserPayload, @Param('id') pickupId: string, @Param('lineItemId') lineItemId: string) {
     return this.pickupsService.removeDraftPurchaseLine(pickupId, user.userId, lineItemId);

@@ -560,7 +560,7 @@ describe.skipIf(!runReplicaSetAcceptance)(
       const auditId = track('securityauditrecords', new ObjectId());
       await db.collection('securityauditrecords').createIndex({ correlationKey: 1 }, { unique: true });
       const correlationKey = `sec:risk:${riskId}`;
-      const session = connection.startSession();
+      const session = client.startSession();
       try {
         await session.withTransaction(async () => {
           await db.collection('financialriskdecisionrecords').insertOne(
@@ -593,7 +593,7 @@ describe.skipIf(!runReplicaSetAcceptance)(
     it('Scenario 25 (P6.3.6A) — Financial event outbox and notification intent atomicity with DR hold persistence', async () => {
       const evId = track('outboxevents', new ObjectId());
       const recId = track('payoutrecoveryrecords', new ObjectId());
-      const session = connection.startSession();
+      const session = client.startSession();
       try {
         await session.withTransaction(async () => {
           await db.collection('outboxevents').insertOne(

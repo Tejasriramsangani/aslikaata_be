@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 export class AdminLoginDto {
   @IsNotEmpty()
@@ -18,5 +18,11 @@ export class AdminLoginDto {
 export class RefreshTokenDto {
   @IsNotEmpty()
   @IsString()
+  @MaxLength(512)
   refreshToken: string;
+
+  /** Stable per refresh attempt so a client can safely recover a lost rotation response. */
+  @IsOptional()
+  @IsUUID('5')
+  requestId?: string;
 }

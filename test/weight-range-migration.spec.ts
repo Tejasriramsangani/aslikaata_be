@@ -5,28 +5,34 @@ import { visibleCustomerRanges } from '../src/modules/catalog/customer-weight-vi
 
 function fixture(ranges: any[], marker: boolean) {
   const session = {};
-  const rangesModel = { find: vi.fn().mockReturnValue({ session: () => ({ lean: async () => ranges }) }), insertMany: vi.fn().mockResolvedValue([]) };
-  const settings = { findOne: vi.fn().mockReturnValue({ session: () => ({ lean: async () => marker ? { value: true } : null }) }), create: vi.fn().mockResolvedValue([]) };
+  const rangesModel = { find: vi.fn().mockReturnValue({ session: () => ({ lean: async () => ranges }) }), insertMany: vi.fn().mockResolvedValue([]), updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }) };
+  const settings = {
+    findOne: vi.fn().mockReturnValue({ session: () => ({ lean: async () => marker ? { value: true } : null }) }),
+    findOneAndUpdate: vi.fn().mockResolvedValue({ value: 1 }),
+    create: vi.fn().mockResolvedValue([]),
+  };
   const runner = { runInTransaction: (work: (s: unknown) => unknown) => work(session) };
   const service = new CatalogService({} as any, {} as any, {} as any, {} as any, rangesModel as any, settings as any, runner as any);
   return { service, rangesModel, settings, session };
 }
 
-describe('seven-range catalog migration', () => {
-  it('exposes seven completed ranges but preserves legacy visibility and IDs', () => {
+describe('historical seven-range migration', () => {
+  it('does not filter customer ranges based on catalog size, migration, or legacy settings', () => {
     const legacy = { name: 'BULK', minGrams: 50000, maxGrams: 10000000 };
     const migrated = [...DEFAULT_WEIGHT_RANGES, legacy];
-    expect(visibleCustomerRanges(migrated, false, true)).toEqual(DEFAULT_WEIGHT_RANGES);
+    expect(visibleCustomerRanges(migrated, false, true)).toEqual(migrated);
     expect(visibleCustomerRanges(DEFAULT_WEIGHT_RANGES, false, false)).toHaveLength(7);
     const beforeMigration = [...DEFAULT_WEIGHT_RANGES.slice(0, 4), legacy];
-    expect(visibleCustomerRanges(beforeMigration, false, false)).toHaveLength(4);
+    expect(visibleCustomerRanges(beforeMigration, false, false)).toHaveLength(5);
     expect(visibleCustomerRanges(beforeMigration, true, false)).toHaveLength(5);
   });
-  it('adds three ranges and leaves the legacy bulk record untouched', async () => {
-    const ranges = [...DEFAULT_WEIGHT_RANGES.slice(0, 4), { name: 'BULK', minGrams: 50000, maxGrams: 10000000 }];
+  it('archives the overlapping legacy bulk range before adding the split ranges', async () => {
+    const legacy = { _id: 'legacy-id', name: 'BULK', minGrams: 50000, maxGrams: 10000000 };
+    const ranges = [...DEFAULT_WEIGHT_RANGES.slice(0, 4), legacy];
     const { service, rangesModel, settings, session } = fixture(ranges, false);
     await expect(service.migrateDefaultWeightRanges()).resolves.toEqual({ migrated: true });
     expect(rangesModel.insertMany).toHaveBeenCalledWith(DEFAULT_WEIGHT_RANGES.slice(4), { session });
+    expect(rangesModel.updateOne).toHaveBeenCalledWith({ _id: 'legacy-id' }, { $set: { isActive: false, isArchived: true }, $inc: { revision: 1 } }, { session, runValidators: true });
     expect(settings.create).toHaveBeenCalledTimes(1);
   });
   it('rejects customized catalogs without writing', async () => {

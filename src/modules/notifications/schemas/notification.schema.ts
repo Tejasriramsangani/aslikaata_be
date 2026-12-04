@@ -3,10 +3,19 @@ import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 
 export type NotificationDocument = HydratedDocument<AppNotification>;
 
+export enum NotificationAudience {
+  CUSTOMER = 'CUSTOMER',
+  EMPLOYEE = 'EMPLOYEE',
+}
+
 export enum NotificationType {
   PICKUP_ASSIGNED = 'PICKUP_ASSIGNED',
+  PICKUP_REASSIGNED = 'PICKUP_REASSIGNED',
   PICKUP_ON_THE_WAY = 'PICKUP_ON_THE_WAY',
   PICKUP_ARRIVED = 'PICKUP_ARRIVED',
+  PICKUP_CUSTOMER_VERIFIED = 'PICKUP_CUSTOMER_VERIFIED',
+  PICKUP_CUSTOMER_CONFIRMED = 'PICKUP_CUSTOMER_CONFIRMED',
+  PICKUP_PAYMENT_UPDATED = 'PICKUP_PAYMENT_UPDATED',
   PICKUP_RESCHEDULED = 'PICKUP_RESCHEDULED',
   /** Admin moved the pickup (e.g. heavy crowd). Customer-facing wording of a reschedule. */
   PICKUP_POSTPONED = 'PICKUP_POSTPONED',
@@ -19,11 +28,14 @@ export enum NotificationType {
   GENERAL = 'GENERAL',
 }
 
-/** In-app notification for one user (customer or employee app inbox). Also sent as a push. */
+/** In-app notification scoped to one user and one application audience. Also sent as a push. */
 @Schema({ collection: 'notifications', timestamps: true })
 export class AppNotification {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true, index: true })
   userId: string;
+
+  @Prop({ type: String, enum: NotificationAudience, required: true, index: true })
+  audience: NotificationAudience;
 
   @Prop({ type: String, enum: NotificationType, default: NotificationType.GENERAL })
   type: NotificationType;
@@ -45,3 +57,4 @@ export class AppNotification {
 export const AppNotificationSchema = SchemaFactory.createForClass(AppNotification);
 AppNotificationSchema.index({ userId: 1, createdAt: -1 });
 AppNotificationSchema.index({ userId: 1, readAt: 1 });
+AppNotificationSchema.index({ userId: 1, audience: 1, createdAt: -1 });

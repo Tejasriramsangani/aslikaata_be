@@ -24,7 +24,18 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
     const employee = { findOne: () => query({ _id: 'employee' }) };
     const user = { findById: () => query({ status: 'ACTIVE', roles: mockJwtService.verify.mock.results.at(-1)?.value?.roles || [] }) };
     const admin = { findOne: () => query(mockJwtService.verify.mock.results.at(-1)?.value?.staffRole ? { role: 'SUPER_ADMIN' } : null) };
-    const session = { findOne: () => query({ _id: 'aaaaaaaaaaaaaaaaaaaaaaaa' }) };
+    const session = { findOne: () => {
+      const payload = mockJwtService.verify.mock.results.at(-1)?.value;
+      const now = new Date();
+      return query({
+        _id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+        sessionRole: payload?.roles?.includes(UserRole.ADMIN) ? 'ADMIN' : payload?.roles?.includes(UserRole.EMPLOYEE) ? 'EMPLOYEE' : 'CUSTOMER',
+        familyCreatedAt: now,
+        lastActivityAt: now,
+        absoluteExpiresAt: new Date(now.getTime() + 60 * 60_000),
+        expiresAt: new Date(now.getTime() + 60 * 60_000),
+      });
+    } };
     gateway = new RealtimeGateway(mockJwtService, mockConfigService, {} as any, employee as any, user as any, admin as any, session as any);
     gateway.server = {
       to: vi.fn().mockReturnValue({
@@ -58,13 +69,14 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
         sub: 'emp-user-123',
         roles: [UserRole.EMPLOYEE],
         sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+        exp: Math.floor(Date.now() / 1000) + 60,
       });
 
       await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
-      expect(mockSocket.join).toHaveBeenCalledWith('user:emp-user-123');
       expect(mockSocket.join).toHaveBeenCalledWith('employee:emp-user-123');
+      expect(mockSocket.join).not.toHaveBeenCalledWith('user:emp-user-123');
       expect(mockSocket.join).not.toHaveBeenCalledWith('admin:queue');
     });
 
@@ -82,13 +94,14 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
         roles: [UserRole.ADMIN],
         staffRole: 'SUPER_ADMIN',
         sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+        exp: Math.floor(Date.now() / 1000) + 60,
       });
 
       await gateway.handleConnection(mockSocket);
 
-      expect(mockSocket.join).toHaveBeenCalledWith('user:admin-user-1');
       expect(mockSocket.join).toHaveBeenCalledWith('admin:queue');
       expect(mockSocket.join).toHaveBeenCalledWith('admin:dashboard');
+      expect(mockSocket.join).not.toHaveBeenCalledWith('user:admin-user-1');
     });
 
     it('does not join admin rooms for an ADMIN flag without a staff role', async () => {
@@ -99,7 +112,7 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
         join: vi.fn(),
         disconnect: vi.fn(),
       };
-      mockJwtService.verify.mockReturnValue({ sub: 'odd-1', roles: [UserRole.ADMIN], sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa' });
+      mockJwtService.verify.mockReturnValue({ sub: 'odd-1', roles: [UserRole.ADMIN], sessionId: 'aaaaaaaaaaaaaaaaaaaaaaaa', exp: Math.floor(Date.now() / 1000) + 60 });
 
       await gateway.handleConnection(mockSocket);
 

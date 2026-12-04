@@ -9,7 +9,7 @@ import {
   MessageBody,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
+import { Logger, OnModuleDestroy } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { createAdapter } from '@socket.io/redis-adapter';
@@ -26,6 +26,7 @@ import { Session, SessionDocument } from '../identity/schemas/session.schema.js'
 import { UserRole } from '../../common/decorators/roles.decorator.js';
 import type { JwtPayload } from '../identity/strategies/jwt.strategy.js';
 import { corsOriginCallback, socketOriginCallback } from '../../common/config/cors-origins.js';
+import { getSessionPolicy, resolveSessionRole } from '../identity/session-policy.js';
 
 export interface AuthenticatedSocket extends Socket {
   data: {
@@ -35,6 +36,7 @@ export interface AuthenticatedSocket extends Socket {
       email?: string;
       roles: string[];
       sessionId?: string;
+      sessionExpiryTimer?: ReturnType<typeof setTimeout>;
     };
   };
 }
@@ -47,12 +49,15 @@ export interface AuthenticatedSocket extends Socket {
   allowRequest: socketOriginCallback,
 })
 export class RealtimeGateway
-  implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit
+  implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, OnModuleDestroy
 {
   @WebSocketServer()
   server: Server;
 
   private readonly logger = new Logger(RealtimeGateway.name);
+  private redisPublisher: Redis | null = null;
+  private redisSubscriber: Redis | null = null;
+  private redisShuttingDown = false;
 
   constructor(
     private readonly jwtService: JwtService,
@@ -68,20 +73,39 @@ export class RealtimeGateway
     return typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
   }
 
-  private async currentIdentity(client: AuthenticatedSocket): Promise<{ userId: string; roles: UserRole[]; staff: boolean } | null> {
+  private async currentIdentity(client: AuthenticatedSocket): Promise<{ userId: string; roles: UserRole[]; staff: boolean; sessionExpiresAt: number } | null> {
     try {
       const header = client.handshake.auth?.token || client.handshake.headers?.authorization;
       if (typeof header !== 'string') return null;
       const token = header.startsWith('Bearer ') ? header.slice(7) : header;
-      const decoded = this.jwtService.verify<JwtPayload>(token, { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET') });
-      if (!decoded.sub || !Array.isArray(decoded.roles) || !decoded.sessionId || !/^[a-f\d]{24}$/i.test(decoded.sessionId)) return null;
-      const session = await this.sessionModel.findOne({ _id: decoded.sessionId, userId: decoded.sub, revokedAt: null, expiresAt: { $gt: new Date() } }).select('_id').lean();
+      const issuer = this.configService.get<string>('JWT_ISSUER')?.trim();
+      const audience = this.configService.get<string>('JWT_AUDIENCE')?.trim();
+      const decoded = this.jwtService.verify<JwtPayload>(token, {
+        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        algorithms: ['HS256'],
+        ...(issuer ? { issuer } : {}),
+        ...(audience ? { audience } : {}),
+      });
+      if (!decoded.sub || !Array.isArray(decoded.roles) || !decoded.sessionId || !/^[a-f\d]{24}$/i.test(decoded.sessionId) ||
+          !Number.isSafeInteger(decoded.exp) || decoded.exp! <= Math.floor(Date.now() / 1000)) return null;
+      const now = new Date();
+      const session = await this.sessionModel.findOne({ _id: decoded.sessionId, userId: decoded.sub, revokedAt: null, expiresAt: { $gt: now } }).select('_id createdAt familyCreatedAt lastActivityAt absoluteExpiresAt sessionRole expiresAt').lean();
       const user = await this.userModel.findById(decoded.sub).select('roles status').lean();
       if (!session || !user || user.status !== UserStatus.ACTIVE || !Array.isArray(user.roles)) return null;
-      const roles = user.roles.filter((role) => decoded.roles.includes(role));
-      if (!roles.length) return null;
+      const sessionRole = resolveSessionRole(session.sessionRole, user.roles);
+      if (!sessionRole || !user.roles.includes(sessionRole as UserRole) || !decoded.roles.includes(sessionRole)) return null;
+      const roles = [sessionRole as UserRole];
+      const familyCreatedAt = session.familyCreatedAt || session.createdAt;
+      if (!familyCreatedAt) return null;
+      const policy = getSessionPolicy(sessionRole, (key) => this.configService.get<string>(key));
+      const lastActivityAt = session.lastActivityAt || familyCreatedAt;
+      const derivedAbsoluteExpiry = familyCreatedAt.getTime() + policy.absoluteMs;
+      const absoluteExpiry = Math.min(session.absoluteExpiresAt?.getTime() ?? derivedAbsoluteExpiry, derivedAbsoluteExpiry);
+      const inactivityExpiry = lastActivityAt.getTime() + policy.inactivityMs;
+      const sessionExpiresAt = Math.min(session.expiresAt.getTime(), absoluteExpiry, inactivityExpiry);
+      if (sessionExpiresAt <= now.getTime()) return null;
       const admin = roles.includes(UserRole.ADMIN) ? await this.adminModel.findOne({ userId: decoded.sub }).select('role').lean() : null;
-      return { userId: decoded.sub, roles, staff: !!admin && isStaffRole(admin.role) };
+      return { userId: decoded.sub, roles, staff: !!admin && isStaffRole(admin.role), sessionExpiresAt };
     } catch {
       return null;
     }
@@ -153,35 +177,88 @@ export class RealtimeGateway
     if (redisUrl || (redisHost && redisPort)) {
       let pubClient: Redis | null = null;
       let subClient: Redis | null = null;
+      let startupTimeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const redisOptions = {
           lazyConnect: true,
           maxRetriesPerRequest: 1,
-          retryStrategy: () => null, // Do not infinite retry if Redis is offline
+          retryStrategy: (attempt: number) => Math.min(500 * (2 ** Math.min(attempt - 1, 5)), 15000),
         };
 
         pubClient = redisUrl
           ? new Redis(redisUrl, redisOptions)
           : new Redis({ host: redisHost, port: Number(redisPort), ...redisOptions });
-        
-        // Prevent unhandled error event noise
-        pubClient.on('error', () => {});
-
-        await pubClient.connect();
         subClient = pubClient.duplicate();
-        subClient.on('error', () => {});
-        await subClient.connect();
+
+        const observeErrors = (client: Redis, label: string) => {
+          client.on('error', (error: Error & { code?: string }) => {
+            const category = error.code && /^[A-Z0-9_]+$/.test(error.code) ? error.code : error.name;
+            this.logger.warn(`Redis ${label} connection error (${category || 'unknown'})`);
+          });
+        };
+        observeErrors(pubClient, 'publisher');
+        observeErrors(subClient, 'subscriber');
+
+        const waitUntilReady = (client: Redis) => new Promise<void>((resolve, reject) => {
+          const cleanup = () => {
+            client.off('ready', onReady);
+            client.off('end', onEnd);
+          };
+          const onReady = () => {
+            cleanup();
+            resolve();
+          };
+          const onEnd = () => {
+            cleanup();
+            reject(new Error('Redis client ended before becoming ready'));
+          };
+          client.once('ready', onReady);
+          client.once('end', onEnd);
+          if (client.status === 'ready') {
+            onReady();
+            return;
+          }
+          // ioredis retries after a rejected initial connect while retryStrategy returns a delay.
+          // The bounded startup race below decides when to fall back without abandoning a short retry.
+          void client.connect().catch(() => {});
+        });
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          startupTimeout = setTimeout(() => reject(new Error('Redis adapter startup timed out')), 5000);
+        });
+        await Promise.race([Promise.all([waitUntilReady(pubClient), waitUntilReady(subClient)]), timeoutPromise]);
 
         server.adapter(createAdapter(pubClient, subClient));
+        this.redisPublisher = pubClient;
+        this.redisSubscriber = subClient;
+        const observeLifecycle = (client: Redis, label: string) => {
+          client.on('ready', () => this.logger.log(`Redis ${label} connection ready`));
+          client.on('reconnecting', (delay: number) => this.logger.warn(`Redis ${label} reconnect scheduled in ${delay}ms`));
+          client.on('end', () => {
+            if (!this.redisShuttingDown) this.logger.warn(`Redis ${label} connection ended`);
+          });
+        };
+        observeLifecycle(pubClient, 'publisher');
+        observeLifecycle(subClient, 'subscriber');
         this.logger.log('Redis Pub/Sub adapter successfully mounted for multi-instance Socket.IO');
       } catch (err: any) {
         pubClient?.disconnect();
         subClient?.disconnect();
-        this.logger.warn(`Redis connection failed (${err.message}). Continuing with in-memory adapter.`);
+        const category = err instanceof Error ? err.name : 'unknown';
+        this.logger.warn(`Redis adapter startup failed (${category}). Continuing with in-memory adapter.`);
+      } finally {
+        if (startupTimeout !== undefined) clearTimeout(startupTimeout);
       }
     } else {
       this.logger.log('No REDIS_URL or REDIS_HOST provided. RealtimeGateway using in-memory adapter.');
     }
+  }
+
+  onModuleDestroy() {
+    this.redisShuttingDown = true;
+    this.redisPublisher?.disconnect();
+    this.redisSubscriber?.disconnect();
+    this.redisPublisher = null;
+    this.redisSubscriber = null;
   }
 
   /**
@@ -212,11 +289,20 @@ export class RealtimeGateway
         sessionId: decoded.sessionId,
       };
 
+      const tokenExpiry = decoded.exp! * 1000;
+      const disconnectAt = Math.min(tokenExpiry, identity.sessionExpiresAt);
+      const delay = Math.max(0, disconnectAt - Date.now());
+      client.data.user.sessionExpiryTimer = setTimeout(() => {
+        client.emit('session.expired', { message: 'Session expired. Sign in again to continue.' });
+        client.disconnect(true);
+      }, delay);
+      (client.data.user.sessionExpiryTimer as NodeJS.Timeout).unref?.();
+
       const { userId, roles } = client.data.user;
 
-      // Task 6.1.3: Strict room membership
-      // Join default user-specific room: user:{id}
-      client.join(`user:${userId}`);
+      // Customer-only direct notifications and pickup refresh events use the user room.
+      // Employee sessions must not receive customer-directed notifications through it.
+      if (roles.includes(UserRole.CUSTOMER)) client.join(`user:${userId}`);
 
       // If employee, join employee room: employee:{id}
       if (roles.includes(UserRole.EMPLOYEE)) {
@@ -239,6 +325,7 @@ export class RealtimeGateway
   }
 
   handleDisconnect(client: AuthenticatedSocket) {
+    if (client.data.user?.sessionExpiryTimer) clearTimeout(client.data.user.sessionExpiryTimer);
     this.logger.log(`Socket disconnected: ${client.id}`);
   }
 
@@ -298,6 +385,7 @@ export class RealtimeGateway
         const identity = await this.currentIdentity(client);
         let allowed = !!identity && identity.userId === client.data.user?.userId;
         if (allowed && kind !== 'admin') allowed = identity!.userId === target;
+        if (allowed && kind === 'user') allowed = identity!.roles.includes(UserRole.CUSTOMER);
         if (allowed && kind === 'admin') allowed = identity!.roles.includes(UserRole.ADMIN) && identity!.staff;
         if (allowed && kind === 'employee') {
           allowed = identity!.roles.includes(UserRole.EMPLOYEE) && !!await this.employeeModel.findOne({ userId: identity!.userId, status: EmployeeStatus.APPROVED }).select('_id').lean();
@@ -354,5 +442,14 @@ export class RealtimeGateway
       void this.emitToAdminQueue('pickup.unassigned', { pickupCode, reason, alertAt: new Date() });
       void this.emitToAdminDashboard('pickup.unassigned', { pickupCode, reason, alertAt: new Date() });
     }
+  }
+
+  emitCatalogConfigurationChanged(catalog: 'weight-ranges' | 'time-slots', revision: number) {
+    if (!this.server) return;
+    this.server.emit('catalog.configuration.changed', {
+      catalog,
+      revision,
+      changedAt: new Date().toISOString(),
+    });
   }
 }

@@ -9,6 +9,7 @@ import { isStaffRole } from '../../../common/decorators/staff-access.decorator.j
 import { UserRole } from '../../../common/decorators/roles.decorator.js';
 import { User, UserDocument, UserStatus } from '../schemas/user.schema.js';
 import { Session, SessionDocument } from '../schemas/session.schema.js';
+import { getSessionPolicy, resolveSessionRole } from '../session-policy.js';
 
 export interface JwtPayload {
   sub: string;
@@ -17,12 +18,13 @@ export interface JwtPayload {
   roles: string[];
   sessionId?: string;
   staffRole?: string;
+  exp?: number;
 }
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
-    configService: ConfigService,
+    private readonly configService: ConfigService,
     @InjectModel(AdminCredential.name)
     private readonly adminModel: Model<AdminCredentialDocument>,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
@@ -41,19 +43,35 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
-    if (!isValidObjectId(payload.sub) || !payload.sessionId || !isValidObjectId(payload.sessionId) || !Array.isArray(payload.roles)) {
+    if (!isValidObjectId(payload.sub) || !payload.sessionId || !isValidObjectId(payload.sessionId) ||
+        !Array.isArray(payload.roles) || !Number.isSafeInteger(payload.exp) || payload.exp! <= Math.floor(Date.now() / 1000)) {
       throw new UnauthorizedException('Invalid token payload');
     }
 
+    const now = new Date();
     const [user, session] = await Promise.all([
       this.userModel.findById(payload.sub).select('roles status').lean(),
-      this.sessionModel.findOne({ _id: payload.sessionId, userId: payload.sub, revokedAt: null, expiresAt: { $gt: new Date() } }).select('_id createdAt reauthenticatedAt').lean(),
+      this.sessionModel.findOne({ _id: payload.sessionId, userId: payload.sub, revokedAt: null, expiresAt: { $gt: now } }).select('_id createdAt familyCreatedAt lastActivityAt absoluteExpiresAt sessionRole reauthenticatedAt').lean(),
     ]);
     if (!user || user.status !== UserStatus.ACTIVE || !session || !Array.isArray(user.roles)) {
       throw new UnauthorizedException('Session is no longer active');
     }
-    const roles = user.roles.filter((role) => payload.roles.includes(role));
-    if (!roles.length) throw new UnauthorizedException('Session is no longer active');
+    const sessionRole = resolveSessionRole(session.sessionRole, user.roles);
+    if (!sessionRole || !user.roles.includes(sessionRole as UserRole) || !payload.roles.includes(sessionRole)) {
+      throw new UnauthorizedException('Session must be reauthenticated for the selected app.');
+    }
+    const roles = [sessionRole];
+    const familyCreatedAt = session.familyCreatedAt || session.createdAt;
+    if (!familyCreatedAt) throw new UnauthorizedException('Session is no longer active');
+    const policy = getSessionPolicy(sessionRole, (key) => this.configService.get<string>(key));
+    const lastActivityAt = session.lastActivityAt || familyCreatedAt;
+    const derivedAbsoluteExpiry = new Date(familyCreatedAt.getTime() + policy.absoluteMs);
+    const absoluteExpiresAt = session.absoluteExpiresAt && session.absoluteExpiresAt < derivedAbsoluteExpiry
+      ? session.absoluteExpiresAt
+      : derivedAbsoluteExpiry;
+    if (absoluteExpiresAt <= now || lastActivityAt.getTime() + policy.inactivityMs <= now.getTime()) {
+      throw new UnauthorizedException('Session expired. Please sign in again.');
+    }
 
     // The staff role (Super Admin / Yard Manager / ...) is read from the database on every
     // request, not trusted from the token, so changing or removing a staff member takes
@@ -66,7 +84,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       if (cred && isStaffRole(cred.role)) productAnalyticsRead = cred.productAnalyticsRead === true;
     }
 
-    const authTs = session.createdAt ? new Date(session.createdAt).toISOString() : undefined;
+    // Rotation creates a new session row, but must not make an admin's original
+    // authentication appear recent enough for financial step-up checks.
+    const authTs = familyCreatedAt.toISOString();
     const reauthTs = session.reauthenticatedAt ? new Date(session.reauthenticatedAt).toISOString() : null;
 
     return {

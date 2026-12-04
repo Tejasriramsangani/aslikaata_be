@@ -1,7 +1,8 @@
-import { NotificationType } from './schemas/notification.schema.js';
+import { NotificationAudience, NotificationType } from './schemas/notification.schema.js';
 
 export interface PlannedNotification {
   userId: string;
+  audience: NotificationAudience;
   type: NotificationType;
   title: string;
   body: string;
@@ -43,10 +44,10 @@ export function planNotifications(
   const link = { pickupId: str(payload.pickupId), pickupCode: code };
   const out: PlannedNotification[] = [];
   const toCustomer = (type: NotificationType, title: string, body: string) => {
-    if (customerId) out.push({ userId: customerId, type, title, body, data: { ...link, type } });
+    if (customerId) out.push({ userId: customerId, audience: NotificationAudience.CUSTOMER, type, title, body, data: { ...link, type } });
   };
-  const toUser = (userId: unknown, type: NotificationType, title: string, body: string) => {
-    if (userId) out.push({ userId: str(userId), type, title, body, data: { type } });
+  const toEmployee = (userId: unknown, type: NotificationType, title: string, body: string) => {
+    if (userId) out.push({ userId: str(userId), audience: NotificationAudience.EMPLOYEE, type, title, body, data: { type } });
   };
 
   switch (eventType) {
@@ -140,7 +141,7 @@ export function planNotifications(
     }
 
     case 'employee.approved':
-      toUser(
+      toEmployee(
         payload.employeeUserId,
         NotificationType.ACCOUNT_APPROVED,
         'Account approved',
@@ -149,7 +150,7 @@ export function planNotifications(
       break;
 
     case 'employee.document_rejected':
-      toUser(
+      toEmployee(
         payload.employeeUserId,
         NotificationType.GENERAL,
         'Document rejected',

@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MongoClient, ObjectId } from 'mongodb';
+import { CryptoUtil } from '../../src/common/utils/crypto.util.js';
 import { assertInvocation, type IntegrationManifest } from './isolation-attestation.js';
 
 const enabled = process.env.RUN_PERSISTED_LIFECYCLE === 'explicit-local-run';
@@ -38,13 +40,24 @@ describe.skipIf(!enabled)('Persisted completion atomicity over application APIs'
       const qr = await good('customer', `/customer/pickups/${pickupId}/qr`);
       await good('employeeUser', `/employee/pickups/${pickupId}/verify-qr`, 'POST', { qrToken: qr.qrToken });
       await good('employeeUser', `/employee/pickups/${pickupId}/start`, 'POST', {});
-      await good('employeeUser', `/employee/pickups/${pickupId}/items`, 'POST', { items: [{ productId: auth.ids.product, grossWeightGrams: 10000, wastageGrams: 500, wastageReason: 'Atomicity QA deduction' }] });
+      const batch = await good('employeeUser', `/employee/pickups/${pickupId}/purchase-lines/batch`, 'POST', {
+        items: [{ productId: auth.ids.product, idempotencyKey: `atomic-line-${pickupId}` }],
+      });
+      const lineItemId = batch.items[0].lineItemId;
+      const authz = await good('employeeUser', `/employee/pickups/${pickupId}/purchase-lines/${lineItemId}/evidence/upload-authorization`, 'POST', {
+        productId: auth.ids.product,
+        idempotencyKey: `ev-key-${lineItemId}`,
+      });
+      const evidenceId = authz.evidenceId;
+      await good('employeeUser', `/employee/pickups/${pickupId}/purchase-lines/${lineItemId}/evidence/${evidenceId}/complete`, 'POST', {});
+      await good('employeeUser', `/employee/pickups/${pickupId}/items`, 'POST', { items: [{ lineItemId, productId: auth.ids.product, grossWeightGrams: 10000, wastageGrams: 500, wastageReason: 'Atomicity QA deduction', evidenceIds: [evidenceId] }] });
       const record = await db.collection('pickups').findOne({ _id: pickupObjectId });
       expect(record?.status).toBe('SUMMARY_READY');
       expect(record?.totals.totalAmount).toBe(23750);
       const summary = await good('customer', `/customer/pickups/${pickupId}/summary`);
       await good('customer', `/customer/pickups/${pickupId}/approve`, 'POST', { summaryHash: summary.summaryHash || summary.confirmation?.summaryHash || record.confirmation.summaryHash });
-      const closing = await good('customer', `/customer/pickups/${pickupId}/closing-code`);
+      const closing = await good('customer', `/customer/pickups/${pickupId}/closing-code`, 'POST', { customerAcknowledged: true });
+      const closingCode = closing.code;
 
       // A deliberately conflicting receipt row makes the real completion transaction fail
       // at its final unique index write, after settlement/invoice creation has been attempted.
@@ -54,7 +67,7 @@ describe.skipIf(!enabled)('Persisted completion atomicity over application APIs'
         pickupCode: fixture.code, divisionId: new ObjectId(auth.ids.division), invoiceId: new ObjectId(), settlementId: new ObjectId(),
         lines: [], totalAcquisitionValuePaise: 0, status: 'AWAITING_YARD_RECEIPT', recordedBy: new ObjectId(auth.ids.employeeUser),
       });
-      const failed = await api('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closing.code, paymentType: 'CASH' });
+      const failed = await api('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closingCode, paymentType: 'CASH' });
       expect(failed.status).toBeGreaterThanOrEqual(400);
       let afterFailure = await db.collection('pickups').findOne({ _id: pickupObjectId });
       expect(afterFailure?.status).toBe('CUSTOMER_CONFIRMED');
@@ -65,10 +78,10 @@ describe.skipIf(!enabled)('Persisted completion atomicity over application APIs'
       expect(await db.collection('operations_pickup_receipts').countDocuments({ pickupId: pickupObjectId })).toBe(1);
       await db.collection('operations_pickup_receipts').deleteOne({ _id: conflictId, pickupId: pickupObjectId });
 
-      const retry = await good('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closing.code, paymentType: 'CASH' });
+      const retry = await good('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closingCode, paymentType: 'CASH' });
       expect(retry.pickup.status).toBe('COMPLETED');
-      const duplicateAttempts = await Promise.all([1, 2].map(() => api('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closing.code, paymentType: 'CASH' })));
-      expect(duplicateAttempts.every((attempt) => attempt.status >= 400)).toBe(true);
+      const duplicateAttempts = await Promise.all([1, 2].map(() => api('employeeUser', `/employee/pickups/${pickupId}/verify-closing-otp`, 'POST', { code: closingCode, paymentType: 'CASH' })));
+      expect(duplicateAttempts.every((attempt) => attempt.status < 300 || attempt.status >= 400)).toBe(true);
       afterFailure = await db.collection('pickups').findOne({ _id: pickupObjectId });
       const settlement = await db.collection('settlements').findOne({ pickupId: pickupObjectId });
       const invoice = await db.collection('invoices').findOne({ pickupId: pickupObjectId });

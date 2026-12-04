@@ -14,17 +14,22 @@ describe('pickup working days', () => {
   });
   it('reports per-date remaining capacity and excludes closed holidays', async () => {
     const slots = { find: vi.fn().mockReturnValue({ sort: async () => [{ _id: 'slot', startTime: '09:00', endTime: '11:00', displayLabel: '9–11', maxPickups: 2 }] }) };
-    const pickups = { countDocuments: vi.fn().mockResolvedValue(2) };
-    const holiday = { isHoliday: vi.fn().mockResolvedValue(false) };
+    const pickups = { aggregate: vi.fn((pipeline: any[]) => ({
+      exec: async () => [{ _id: { scheduledDate: pipeline[0].$match.scheduledDate.$in[0], timeSlotId: 'slot' }, count: 2 }],
+    })) };
+    const holiday = { getHolidayDates: vi.fn().mockResolvedValue(new Set<string>()) };
     const settings = { getWorkingDays: vi.fn().mockResolvedValue([1, 2, 3, 4, 5, 6, 7]) };
     const divisions = { findDivisionForAddress: vi.fn().mockResolvedValue(null) };
     const service = new AvailabilityService({} as any, {} as any, slots as any, pickups as any, {} as any, divisions as any, {} as any, holiday as any, settings as any);
     const result = await (service as any).getBulkSlotsAvailability({ pincode: '520001' });
     expect(result.slotsMode.dates).toHaveLength(7);
-    expect(result.slotsMode.timeSlots[0].isAvailable).toBe(false);
+    expect(holiday.getHolidayDates).toHaveBeenCalledTimes(1);
+    expect(pickups.aggregate).toHaveBeenCalledTimes(1);
     expect(result.slotsMode.slotsByDate[result.slotsMode.dates[0].iso][0].remaining).toBe(0);
-    holiday.isHoliday.mockResolvedValue(true);
+    expect(result.slotsMode.timeSlots[0].isAvailable).toBe(true);
+    holiday.getHolidayDates.mockResolvedValue(new Set(result.slotsMode.dates.map((date: { iso: string }) => date.iso)));
     const closed = await (service as any).getBulkSlotsAvailability({ pincode: '520001' });
     expect(closed.slotsMode.dates).toHaveLength(0);
+    expect(pickups.aggregate).toHaveBeenCalledTimes(1);
   });
 });

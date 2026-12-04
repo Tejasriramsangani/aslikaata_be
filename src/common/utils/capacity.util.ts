@@ -6,5 +6,8 @@
 export const DEFAULT_MAX_PICKUPS_PER_EMPLOYEE_PER_DAY = 100;
 
 export function maxPickupsPerEmployeePerDay(): number {
-  return DEFAULT_MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
+  const configured = Number(process.env.MAX_PICKUPS_PER_EMPLOYEE_PER_DAY);
+  return Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : DEFAULT_MAX_PICKUPS_PER_EMPLOYEE_PER_DAY;
 }
