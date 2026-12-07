@@ -36,3 +36,23 @@ Thumbs.db
 # Separate local integration build
 .integration-dist/
 .pricing-qa/
+
+# Private migration & provisioned credentials (never commit)
+.env.migration
+.local-credentials.json
+
+# Local QA builds, browser output, and session material
+/.dashboard-qa/dist/
+/.local-dev/dist/
+/.dashboard-qa/*.png
+/.local-dev/*.png
+/.local-dev/*.txt
+/.local-dev/*.env
+*.env
+**/chrome-profile*/
+**/browser-profile*/
+**/edge-profile*/
+*.pem
+*.key
+*.p12
+*.pfx
