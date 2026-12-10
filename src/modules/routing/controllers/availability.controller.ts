@@ -12,12 +12,16 @@ export class AvailabilityController {
   @Get()
   async getAvailability(
     @Query('addressId') addressId: string,
-    @Query('weightRangeId') weightRangeId: string,
+    @Query('weightRangeId') weightRangeId?: string,
+    @Query('estimatedPieceCount') estimatedPieceCount?: string,
   ) {
-    if (!addressId || !weightRangeId) {
-      throw new BadRequestException('Both addressId and weightRangeId query parameters are required');
+    if (!addressId) throw new BadRequestException('addressId query parameter is required');
+    const pieceCount = estimatedPieceCount === undefined ? undefined : Number(estimatedPieceCount);
+    if (estimatedPieceCount !== undefined && (!Number.isSafeInteger(pieceCount) || pieceCount! < 1 || pieceCount! > 100000)) {
+      throw new BadRequestException('estimatedPieceCount must be a positive whole number.');
     }
+    if (!weightRangeId && pieceCount === undefined) throw new BadRequestException('Provide a weight range or estimated piece count.');
 
-    return this.availabilityService.getAvailability(addressId, weightRangeId);
+    return this.availabilityService.getAvailability(addressId, weightRangeId, pieceCount);
   }
 }

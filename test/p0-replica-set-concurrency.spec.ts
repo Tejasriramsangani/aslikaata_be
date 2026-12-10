@@ -1,18 +1,34 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 
 describe('P0 Isolated Replica-Set Concurrency & Transaction Integration', () => {
-  let replSet: MongoMemoryReplSet;
+  let replSet: MongoMemoryReplSet | undefined;
+  let dbPath: string | undefined;
 
   beforeAll(async () => {
-    replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    dbPath = fs.mkdtempSync(path.join(os.tmpdir(), 'aslikaata-p0-replset-'));
+    replSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1, storageEngine: 'wiredTiger' },
+      instanceOpts: [{ dbPath }],
+    });
     await mongoose.connect(replSet.getUri());
   }, 60_000);
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await replSet.stop();
+    if (replSet) await replSet.stop();
+    if (dbPath) {
+      const tempRoot = path.resolve(os.tmpdir());
+      const target = path.resolve(dbPath);
+      if (!target.startsWith(`${tempRoot}${path.sep}`) || !path.basename(target).startsWith('aslikaata-p0-replset-')) {
+        throw new Error('Refusing to remove a non-test MongoDB directory.');
+      }
+      fs.rmSync(target, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it('enforces atomic slot capacity=5 under concurrent final-slot booking requests', async () => {

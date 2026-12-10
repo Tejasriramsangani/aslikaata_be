@@ -11,7 +11,7 @@ describe('employee default Service Location', () => {
       create: savedProfile,
     };
     const divisionModel = {
-      findOne: vi.fn(() => ({ select: vi.fn(() => ({ lean: vi.fn(async () => ({ _id: defaultLocationId })) })) })),
+      find: vi.fn(() => ({ select: vi.fn(() => ({ lean: vi.fn(async () => [{ _id: defaultLocationId, isActive: true }]) })) })),
     };
     const service = Object.assign(Object.create(EmployeesService.prototype), {
       profileModel,
@@ -21,7 +21,7 @@ describe('employee default Service Location', () => {
 
     const profile = await service.createOrUpdateProfile('user-1', { fullName: 'Synthetic Test Picker' });
 
-    expect(divisionModel.findOne).toHaveBeenCalledWith({ isActive: true, isDefault: true });
+    expect(divisionModel.find).toHaveBeenCalledWith({ code: 'VJA_C' });
     expect(savedProfile).toHaveBeenCalledWith(expect.objectContaining({ divisionId: defaultLocationId }));
     expect(profile).toMatchObject({ divisionId: defaultLocationId, fullName: 'Synthetic Test Picker' });
   });

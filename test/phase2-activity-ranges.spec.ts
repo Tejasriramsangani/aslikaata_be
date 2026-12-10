@@ -11,12 +11,16 @@ import { PickupsController } from '../src/modules/pickups/pickups.controller.js'
 
 describe('phase 2 ranges and activity permissions', () => {
   it('only exposes approved operational fields in the restricted pickup view', () => {
-    const result = operationalPickupView({ _id: 'id', pickupCode: 'AK1', status: 'MEASURED', totals: { totalAmount: 5000 }, items: [{ ratePerKgSnapshot: 200, amount: 5000 }], settlementPreference: 'UPI', arbitraryFutureFinancialField: 42 });
+    const result = operationalPickupView({ _id: 'id', pickupCode: 'AK1', status: 'MEASURED', totals: { totalAmount: 5000 }, items: [{ ratePerKgSnapshot: 200, amount: 5000 }], settlementPreference: 'UPI', customerUpiId: 'customer@upi', arbitraryFutureFinancialField: 42 });
     expect(result).toMatchObject({ _id: 'id', pickupCode: 'AK1', status: 'MEASURED' });
+    expect(result).toMatchObject({ settlementPreference: 'UPI', customerUpiId: 'customer@upi' });
     expect(result).not.toHaveProperty('totals');
     expect(result).not.toHaveProperty('items');
-    expect(result).not.toHaveProperty('settlementPreference');
     expect(result).not.toHaveProperty('arbitraryFutureFinancialField');
+  });
+  it('never exposes stale customer UPI instructions for Cash pickups', () => {
+    const result = operationalPickupView({ _id: 'id', settlementPreference: 'CASH', customerUpiId: 'stale@upi' });
+    expect(result).toMatchObject({ settlementPreference: 'CASH', customerUpiId: null });
   });
   it('redacts legacy list results for dispatchers while retaining finance access', async () => {
     const pickup = { _id: 'id', pickupCode: 'AK1', totals: { totalAmount: 5000 } };

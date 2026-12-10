@@ -31,17 +31,15 @@ function createServiceHarness(scrapTypesService?: any) {
   };
 
   const addressModel: any = {
-    findOne: vi.fn(() => ({
-      session: () => ({
+    findOne: vi.fn(async () => ({
         _id: addressId,
         customerId,
         label: 'HOME',
         line1: '123 Green Street',
-        city: 'Delhi',
-        state: 'Delhi',
-        pincode: '110001',
-        location: { type: 'Point', coordinates: [77.2, 28.6] },
-      }),
+        city: 'Vijayawada',
+        state: 'Andhra Pradesh',
+        pincode: '520001',
+        location: { type: 'Point', coordinates: [80.62, 16.50] },
     })),
   };
 
@@ -145,7 +143,7 @@ function createServiceHarness(scrapTypesService?: any) {
     pickupEventModel,
     undefined, // dispatchPermission
     undefined, // vehicleModel
-    undefined, // financialPosting
+    { pickupCompletionAccountReadiness: vi.fn(async () => ({ ready: true })) } as any, // financialPosting
     undefined, // fundAuthorization
     undefined, // paymentInstructionModel
     undefined, // physicalCash
@@ -154,6 +152,8 @@ function createServiceHarness(scrapTypesService?: any) {
     undefined, // donationRecipientModel
     undefined, // settlementModel
     scrapTypesService,
+    { getCanonicalDivision: vi.fn(async () => ({ _id: 'vja-id' })) } as any,
+    { reverse: vi.fn(async () => ({ resolved: true, city: 'Vijayawada', state: 'Andhra Pradesh', country: 'India' })) } as any,
   );
 
   return {
@@ -162,17 +162,23 @@ function createServiceHarness(scrapTypesService?: any) {
     baseDto: {
       addressId,
       pickupSize: 'SMALL',
-      scheduledDate: '2026-12-05',
+      scheduledDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000 + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10),
       timeSlotId: slotId,
       estimatedWeightRangeId: weightRangeId,
       estimatedWeightRangeRevision: 1,
       settlementPreference: 'CASH',
+      deviceLocation: { lat: 16.5, lng: 80.62, accuracyMeters: 20, capturedAt: new Date().toISOString() },
     } as any,
     customerId,
   };
 }
 
 describe('Independent Quick Scrap-Type Booking Validation', () => {
+  it('rejects new donation pickups before creating a record', async () => {
+    const { service, createdDocs, baseDto, customerId } = createServiceHarness();
+    await expect(service.requestPickup(customerId, { ...baseDto, settlementPreference: 'DONATE' })).rejects.toThrow('Choose Cash or UPI for a new pickup.');
+    expect(createdDocs).toHaveLength(0);
+  });
   it('accepts a single quick scrap type without official categoryIds or productIds', async () => {
     const { service, createdDocs, baseDto, customerId } = createServiceHarness();
     await service.requestPickup(customerId, { ...baseDto, selectedScrapTypes: ['paper_cardboard_plastic'] });

@@ -21,15 +21,15 @@ describe('identity session policy', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it('uses the proposed role defaults and caps configuration so it cannot weaken them', () => {
-    expect(getSessionPolicy('CUSTOMER')).toEqual({ inactivityMs: 30 * 86_400_000, absoluteMs: 90 * 86_400_000 });
-    expect(getSessionPolicy('EMPLOYEE')).toEqual({ inactivityMs: 7 * 86_400_000, absoluteMs: 30 * 86_400_000 });
-    expect(getSessionPolicy('ADMIN')).toEqual({ inactivityMs: 30 * 60_000, absoluteMs: 12 * 3_600_000 });
+    expect(getSessionPolicy('CUSTOMER')).toEqual({ inactivityMs: 90 * 86_400_000, absoluteMs: 90 * 86_400_000 });
+    expect(getSessionPolicy('EMPLOYEE')).toEqual({ inactivityMs: 30 * 86_400_000, absoluteMs: 30 * 86_400_000 });
+    expect(getSessionPolicy('ADMIN')).toEqual({ inactivityMs: 30 * 86_400_000, absoluteMs: 30 * 86_400_000 });
 
     const longer = getSessionPolicy('EMPLOYEE', (name) => ({
       SESSION_EMPLOYEE_INACTIVITY_DAYS: '100',
       SESSION_EMPLOYEE_ABSOLUTE_DAYS: '500',
     }[name]));
-    expect(longer).toEqual({ inactivityMs: 7 * 86_400_000, absoluteMs: 30 * 86_400_000 });
+    expect(longer).toEqual({ inactivityMs: 30 * 86_400_000, absoluteMs: 30 * 86_400_000 });
 
     const stricter = getSessionPolicy('ADMIN', (name) => ({
       SESSION_ADMIN_INACTIVITY_MINUTES: '10',
@@ -269,7 +269,7 @@ describe('identity session enforcement', () => {
   });
 
   it.each([
-    ['inactivity', { familyAgeDays: 32, activityAgeDays: 31 }],
+    ['inactivity', { familyAgeDays: 92, activityAgeDays: 91 }],
     ['absolute lifetime', { familyAgeDays: 91, activityAgeDays: 1 }],
   ])('rejects refresh after the %s deadline and revokes the family', async (_label, ages) => {
     const now = Date.now();
@@ -357,7 +357,7 @@ describe('identity session enforcement', () => {
   });
 
   it.each([
-    ['inactivity', { familyAgeDays: 20, activityAgeDays: 31 }],
+    ['inactivity', { familyAgeDays: 92, activityAgeDays: 91 }],
     ['absolute lifetime', { familyAgeDays: 91, activityAgeDays: 1 }],
   ])('rejects an access token after the %s deadline even when its database row has not reached TTL', async (_label, ages) => {
     const now = Date.now();
@@ -382,7 +382,7 @@ describe('identity session enforcement', () => {
   });
 
   it.each([
-    ['inactivity', 30 * 86_400_000, 0],
+    ['inactivity', 90 * 86_400_000, 0],
     ['absolute', 0, 90 * 86_400_000],
   ])('enforces the exact %s boundary without rounding extension', async (kind, activityAge, familyAge) => {
     vi.useFakeTimers();

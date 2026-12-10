@@ -63,6 +63,29 @@ export class CustomerProfile {
 
   @Prop({ type: String, default: null })
   preferredUpiId?: string | null;
+
+  @Prop({ type: String, default: null })
+  avatarUrl?: string | null;
+
+  @Prop({
+    type: {
+      publicId: String,
+      secureUrl: String,
+      format: String,
+      bytes: Number,
+      width: Number,
+      height: Number,
+    },
+    default: null,
+  })
+  avatarAsset?: {
+    publicId: string;
+    secureUrl: string;
+    format?: string;
+    bytes?: number;
+    width?: number;
+    height?: number;
+  } | null;
 }
 
 export const CustomerProfileSchema = SchemaFactory.createForClass(CustomerProfile);

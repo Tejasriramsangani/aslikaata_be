@@ -902,6 +902,64 @@ export class IdentityService implements OnModuleInit {
     return { reauthenticatedAt: now.toISOString() };
   }
 
+  /** Self-service password change for authenticated administrative users (including SUPER_ADMIN). */
+  async changeAdminPassword(
+    actor: { userId: string; sessionId?: string; staffRole?: string },
+    dto: { currentPassword: string; newPassword: string; confirmPassword: string },
+  ): Promise<{ message: string }> {
+    if (!dto?.newPassword || dto.newPassword.length < 12) {
+      throw new BadRequestException('New password must be at least 12 characters long.');
+    }
+    if (dto.newPassword !== dto.confirmPassword) {
+      throw new BadRequestException('New password and confirmation do not match.');
+    }
+
+    const admin = await this.adminModel.findOne({ userId: actor.userId }).exec();
+    const user = await this.userModel.findById(actor.userId).lean().exec();
+    if (!admin || !user || user.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('Administrator account is inactive.');
+    }
+
+    const currentValid = await bcrypt.compare(dto.currentPassword, admin.passwordHash);
+    if (!currentValid) {
+      await this.auditLogModel.create({
+        actorId: actor.userId,
+        actorRole: actor.staffRole || admin.role,
+        action: 'ADMIN_PASSWORD_CHANGE_FAILED',
+        resource: 'admincredentials',
+        resourceId: String(admin._id),
+      });
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    const isReuse = await bcrypt.compare(dto.newPassword, admin.passwordHash);
+    if (isReuse) {
+      throw new BadRequestException('New password must be different from your current password.');
+    }
+
+    const now = new Date();
+    const newHash = await bcrypt.hash(dto.newPassword, 12);
+    await this.adminModel.updateOne(
+      { _id: admin._id },
+      { $set: { passwordHash: newHash, updatedAt: now } },
+    ).exec();
+
+    await this.sessionModel.updateMany(
+      { userId: actor.userId, revokedAt: null },
+      { $set: { revokedAt: now } },
+    ).exec();
+
+    await this.auditLogModel.create({
+      actorId: actor.userId,
+      actorRole: actor.staffRole || admin.role,
+      action: 'ADMIN_PASSWORD_CHANGED',
+      resource: 'admincredentials',
+      resourceId: String(admin._id),
+    });
+
+    return { message: 'Password updated successfully. Please sign in again.' };
+  }
+
   /**
    * Ends this login. Revokes the whole refresh-token family of the session behind the caller's access
    * token, so the device can no longer silently sign back in and the user stops counting as logged in.

@@ -152,7 +152,13 @@ describe('PushService', () => {
       responses: [{ success: true }, { success: false, error: { code: 'messaging/registration-token-not-registered' } }],
     });
     const svc = build({ FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'x' }) });
-    await svc.sendToUser(OID(5), NotificationAudience.CUSTOMER, { title: 'T', body: 'B', data: { pickupId: OID(1), n: 3, skip: undefined } });
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await svc.sendToUser(OID(5), NotificationAudience.CUSTOMER, { title: 'T', body: 'B', data: { pickupId: OID(1), n: 3, skip: undefined } });
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
 
     const arg = sendEachForMulticast.mock.calls[0][0];
     expect(arg.tokens).toEqual(['t1', 't2']);

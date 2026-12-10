@@ -14,6 +14,8 @@ function query(result: unknown) {
   const promise: any = Promise.resolve(result);
   promise.session = vi.fn(() => promise);
   promise.sort = vi.fn(() => promise);
+  promise.select = vi.fn(() => promise);
+  promise.lean = vi.fn(() => promise);
   promise.exec = vi.fn(async () => result);
   return promise;
 }
@@ -95,6 +97,17 @@ function build(status: PickupStatus = PickupStatus.SUMMARY_READY, summaryHash = 
 }
 
 describe('The customer code confirms the weighing summary (no separate approve step)', () => {
+  it('still requires a manual UPI reference when online authorization is available but a customer UPI ID is used', async () => {
+    const { service, pickup, settlementModel } = build(PickupStatus.SUMMARY_READY);
+    pickup.settlementPreference = 'UPI';
+    pickup.customerUpiId = 'test-customer@upi';
+    Object.assign(service, { paymentAuthorization: { enabled: () => true } });
+    await expect(service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, {
+      code: '123456', paymentType: 'UPI',
+    } as any)).rejects.toThrow(/valid UPI transaction reference is required/);
+    expect(settlementModel.create).not.toHaveBeenCalled();
+  });
+
   it('shows the code with the summary, as soon as it is ready', async () => {
     const { service } = build(PickupStatus.SUMMARY_READY);
     const { code } = await service.getClosingCode(OID(1), CUSTOMER, { customerAcknowledged: true });
@@ -110,7 +123,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
     const { pickup: done } = await service.verifyClosingOtpAndComplete(OID(1), EMPLOYEE_USER, {
       code,
       paymentType: 'UPI',
-      upiReference: 'UTR123',
+      upiReference: 'UTR12345',
     } as any);
 
     expect(done.status).toBe(PickupStatus.COMPLETED);
@@ -131,7 +144,7 @@ describe('The customer code confirms the weighing summary (no separate approve s
     expect(pickup.confirmation.confirmedAt).toBeInstanceOf(Date);
     // the payment is recorded with the type the employee chose
     expect(settlementModel.create).toHaveBeenCalledTimes(1);
-    expect(getSettlement()).toMatchObject({ type: 'UPI', amount: 5000, upiReference: 'UTR123' });
+    expect(getSettlement()).toMatchObject({ type: 'UPI', amount: 5000, upiReference: 'UTR12345' });
   });
 
   it('defaults to a cash payment', async () => {

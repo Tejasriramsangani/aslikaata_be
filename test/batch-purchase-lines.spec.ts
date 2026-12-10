@@ -71,9 +71,9 @@ describe('PickupsService.createDraftPurchaseLinesBatch', () => {
     expect(pickupModel.updateOne).not.toHaveBeenCalled();
   });
 
-  it('rejects batch size > 50 and non-IN_PROGRESS pickups', async () => {
+  it('rejects batch size > 50 and customer-confirmed pickups', async () => {
     const { service } = makeService({
-      pickup: { _id: 'pickup-1', status: PickupStatus.SUMMARY_READY, assignment: { employeeProfileId: 'emp-1' }, purchaseDraftLines: [] },
+      pickup: { _id: 'pickup-1', status: PickupStatus.CUSTOMER_CONFIRMED, assignment: { employeeProfileId: 'emp-1' }, purchaseDraftLines: [] },
     });
     await expect(
       service.createDraftPurchaseLinesBatch('pickup-1', 'user-1', [{ productId: 'prod-1', idempotencyKey: 'k1' }]),

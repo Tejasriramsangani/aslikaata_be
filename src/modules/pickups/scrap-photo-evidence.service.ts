@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import type { ClientSession, QueryFilter } from 'mongoose';
@@ -39,42 +39,131 @@ export class ScrapPhotoEvidenceService {
     @Optional() private readonly transactionRunner?: TransactionRunner,
   ) {}
 
-  async createPending(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; idempotencyKey: string }) {
+  /** Persist one identity for every physical piece before photo capture. */
+  async setPieceSlots(input: { pickupId: string; lineItemId: string; employeeId: string; pieceCount: number }) {
+    if (!Number.isInteger(input.pieceCount) || input.pieceCount < 0 || input.pieceCount > 100_000) {
+      throw new BadRequestException('Piece quantity must be a whole number from 0 to 100000.');
+    }
+    if (!this.transactionRunner) throw new ServiceUnavailableException('Piece slot changes require a transaction-capable database.');
+    const employee = await this.employeeModel.findOne({ userId: input.employeeId });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+    for (let attempt = 0; attempt < 4; attempt++) {
+    try { return await this.transactionRunner.runInTransaction(async (session) => {
+      const pickup = await this.pickupModel.findById(input.pickupId).session(session);
+      if (!pickup) throw new NotFoundException('Pickup not found.');
+      if (pickup.status !== PickupStatus.IN_PROGRESS) throw new ConflictException('Open collection editing before changing piece quantity.');
+      if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) throw new ForbiddenException('Only the assigned employee may change piece slots.');
+      const line = (pickup.purchaseDraftLines || []).find((entry) => entry.lineItemId === input.lineItemId && !entry.removedAt);
+      if (!line || line.createdByEmployeeUserId !== input.employeeId) throw new NotFoundException('Active employee-owned purchase line not found.');
+      let existing = [...(line.pieceIds || [])];
+      const legacy = existing.length === 0 ? await this.evidenceModel.find({ pickupId: input.pickupId,
+        lineItemId: input.lineItemId, employeeId: input.employeeId, status: { $in: ['VERIFIED', 'FINALIZED'] } })
+        .sort({ createdAtServer: 1 }).session(session) : [];
+      if (legacy.length) existing = legacy.map((photo) => photo.pieceId || photo.evidenceId);
+      const pieceIds = existing.slice(0, input.pieceCount);
+      while (pieceIds.length < input.pieceCount) pieceIds.push(randomUUID());
+      if (line.pieceIds?.length === pieceIds.length && line.pieceIds.every((id, index) => id === pieceIds[index])) {
+        return { lineItemId: input.lineItemId, pieceIds };
+      }
+      const removedIds = existing.slice(input.pieceCount);
+      const now = new Date();
+      if (removedIds.length) await this.evidenceModel.updateMany({ pickupId: input.pickupId, lineItemId: input.lineItemId,
+        pieceId: { $in: removedIds }, status: { $in: ['VERIFIED', 'FINALIZED'] } }, {
+        $set: { status: 'REMOVED', removedAtServer: now, cleanupStatus: 'COMPLETE' },
+        $push: { lifecycleHistory: { status: 'REMOVED', at: now, actorId: input.employeeId, reasonCode: 'PIECE_QUANTITY_DECREASED' } },
+        $inc: { __v: 1 },
+      }, { session });
+      for (const photo of legacy) {
+        const pieceId = photo.pieceId || photo.evidenceId;
+        if (removedIds.includes(pieceId)) {
+          await this.evidenceModel.updateOne({ evidenceId: photo.evidenceId, status: { $in: ['VERIFIED', 'FINALIZED'] } }, {
+            $set: { pieceId, status: 'REMOVED', removedAtServer: now, cleanupStatus: 'COMPLETE' }, $inc: { __v: 1 },
+          }, { session });
+        } else if (!photo.pieceId) {
+          await this.evidenceModel.updateOne({ evidenceId: photo.evidenceId, status: { $in: ['VERIFIED', 'FINALIZED'] } }, {
+            $set: { pieceId }, $inc: { __v: 1 },
+          }, { session });
+        }
+      }
+      const updated = await this.pickupModel.updateOne({ _id: input.pickupId, status: PickupStatus.IN_PROGRESS,
+        __v: pickup.__v ?? 0, 'assignment.employeeProfileId': String(employee._id),
+        purchaseDraftLines: { $elemMatch: { lineItemId: input.lineItemId, removedAt: null } } }, {
+        $set: { 'purchaseDraftLines.$.pieceIds': pieceIds }, $inc: { __v: 1 },
+      }, { session });
+      if (!updated.modifiedCount) throw new ConflictException('Piece slots changed concurrently. Refresh and retry.');
+      return { lineItemId: input.lineItemId, pieceIds };
+    }); } catch (error) {
+      const retryable = error instanceof ConflictException && error.message === 'Piece slots changed concurrently. Refresh and retry.' ||
+        (error as { code?: number })?.code === 112;
+      if (!retryable || attempt === 3) throw error;
+    }
+    }
+    throw new ConflictException('Piece slots changed concurrently. Refresh and retry.');
+  }
+
+  async createPending(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; idempotencyKey: string; replacesEvidenceId?: string; pieceId?: string }) {
     const key = input.idempotencyKey.trim();
     if (!key || key.length > 160) throw new ConflictException('A valid evidence idempotency key is required.');
     const pickup = await this.pickupModel.findById(input.pickupId);
     if (!pickup) throw new NotFoundException('Pickup not found.');
     if (pickup.status !== PickupStatus.IN_PROGRESS) throw new ConflictException('Evidence cannot be created outside active collection; terminal pickup evidence is immutable.');
-    const draft = (pickup.purchaseDraftLines || []).find((candidate) => candidate.lineItemId === input.lineItemId && String(candidate.productId) === input.productId && !candidate.removedAt);
+    const draft = (pickup.purchaseDraftLines || []).find((candidate) => candidate.lineItemId === input.lineItemId && !candidate.removedAt);
     if (!draft) throw new NotFoundException('Active server-owned purchase line item not found.');
+    if (!(draft as any).isCustom && String(draft.productId) !== input.productId) {
+      throw new NotFoundException('Active server-owned purchase line item not found.');
+    }
+    if ((draft.pieceIds?.length || 0) > 0 && (!input.pieceId || !draft.pieceIds?.includes(input.pieceId))) {
+      throw new ConflictException('Select an active server-owned piece slot before capturing its photo.');
+    }
+    if (!(draft.pieceIds?.length || 0) && input.pieceId) throw new ConflictException('This purchase line has no active piece slots.');
     const employee = await this.employeeModel.findOne({ userId: input.employeeId });
     if (!employee || String(pickup.assignment?.employeeProfileId || '') !== String(employee._id) || draft.createdByEmployeeUserId !== input.employeeId) {
       throw new ForbiddenException('Only the employee assigned to this pickup may upload evidence.');
     }
     try {
       assertScrapEvidenceOwnership({ pickupId: String(pickup._id), assignedEmployeeId: input.employeeId,
-        lineItemId: draft.lineItemId, productId: String(draft.productId), pickupStatus: pickup.status,
+        lineItemId: draft.lineItemId, productId: (draft as any).isCustom ? '' : String(draft.productId), pickupStatus: pickup.status,
         finalized: ['COMPLETED', 'CANCELLED', 'FAILED'].includes(pickup.status) },
       { pickupId: input.pickupId, lineItemId: input.lineItemId, productId: input.productId, employeeId: input.employeeId }, 'CREATE');
     } catch (error) { throw new ForbiddenException(error instanceof Error ? error.message : 'Evidence access denied.'); }
+    const existingRequest = await this.evidenceModel.findOne({ pickupId: input.pickupId, lineItemId: input.lineItemId, idempotencyKey: key });
+    if (existingRequest) {
+      if (String(existingRequest.employeeId) !== input.employeeId || (!(draft as any).isCustom && String(existingRequest.productId) !== input.productId) ||
+        (existingRequest.replacesEvidenceId || undefined) !== input.replacesEvidenceId ||
+        (existingRequest.pieceId || undefined) !== input.pieceId) {
+        throw new ConflictException('Evidence idempotency key is already used for another photo operation.');
+      }
+      return existingRequest;
+    }
+    if (input.replacesEvidenceId) {
+      const priorPhoto = await this.evidenceModel.findOne({ evidenceId: input.replacesEvidenceId,
+        pickupId: input.pickupId, lineItemId: input.lineItemId, ...(!(draft as any).isCustom ? { productId: input.productId } : {}),
+        employeeId: input.employeeId, status: { $in: ['VERIFIED', 'FINALIZED'] },
+        ...(input.pieceId ? { pieceId: input.pieceId } : {}) });
+      if (!priorPhoto) throw new ConflictException('The photo selected for replacement is no longer an active verified photo. Refresh the line.');
+    }
     try {
       const pending = new this.evidenceModel({
-        pickupId: String(pickup._id), lineItemId: draft.lineItemId, productId: String(draft.productId),
+        pickupId: String(pickup._id), lineItemId: draft.lineItemId, productId: (draft as any).isCustom ? null : String(draft.productId),
         employeeId: input.employeeId, mediaSource: 'EMPLOYEE_CAMERA', idempotencyKey: key, status: 'PENDING',
+        ...(input.replacesEvidenceId ? { replacesEvidenceId: input.replacesEvidenceId } : {}),
+        ...(input.pieceId ? { pieceId: input.pieceId } : {}),
         lifecycleHistory: [{ status: 'PENDING', at: new Date(), actorId: input.employeeId }],
       });
       return await pending.save();
     } catch (error) {
       if ((error as { code?: number })?.code !== 11000) throw error;
       const prior = await this.evidenceModel.findOne({ pickupId: String(pickup._id), lineItemId: draft.lineItemId, idempotencyKey: key });
-      if (!prior || String(prior.employeeId) !== input.employeeId || String(prior.productId) !== input.productId) {
+      if (!prior || String(prior.employeeId) !== input.employeeId || String(prior.productId) !== input.productId ||
+        (prior.replacesEvidenceId || undefined) !== input.replacesEvidenceId ||
+        (prior.pieceId || undefined) !== input.pieceId) {
         throw new ConflictException('Evidence idempotency key is already used for another line item.');
       }
       return prior;
     }
   }
 
-  async authorizeUpload(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; idempotencyKey: string }) {
+  async authorizeUpload(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; idempotencyKey: string; replacesEvidenceId?: string; pieceId?: string }) {
     const pickup = await this.pickupModel.findById(input.pickupId);
     if (!pickup) throw new NotFoundException('Pickup not found.');
     if (pickup.status !== 'IN_PROGRESS') throw new ConflictException('Evidence uploads are allowed only during active pickup collection.');
@@ -85,9 +174,12 @@ export class ScrapPhotoEvidenceService {
     const key = input.idempotencyKey.trim();
     if (!key || key.length > 160) throw new ConflictException('A valid evidence idempotency key is required.');
     const prior = await this.evidenceModel.findOne({ pickupId: input.pickupId, lineItemId: input.lineItemId, idempotencyKey: key });
-    if (prior && String(prior.productId) !== input.productId) throw new ConflictException('Evidence idempotency key is already bound to another product.');
-    const draft = (pickup.purchaseDraftLines || []).find((line) => line.lineItemId === input.lineItemId && String(line.productId) === input.productId && !line.removedAt);
+    const draft = (pickup.purchaseDraftLines || []).find((line) => line.lineItemId === input.lineItemId && !line.removedAt);
     if (!draft) throw new NotFoundException('Active server-owned purchase line item not found.');
+    if (prior && !(draft as any).isCustom && String(prior.productId) !== input.productId) throw new ConflictException('Evidence idempotency key is already bound to another product.');
+    if (!(draft as any).isCustom && String(draft.productId) !== input.productId) {
+      throw new NotFoundException('Active server-owned purchase line item not found.');
+    }
     if (draft.createdByEmployeeUserId !== input.employeeId) throw new ForbiddenException('Purchase line belongs to a different assigned employee.');
     const evidence = await this.createPending(input);
     if (evidence.status !== 'PENDING') throw new ConflictException(`Evidence upload cannot be authorized from ${evidence.status}.`);
@@ -98,8 +190,9 @@ export class ScrapPhotoEvidenceService {
       _id: pickup._id,
       status: PickupStatus.IN_PROGRESS,
       'assignment.employeeProfileId': String(employee._id),
-      purchaseDraftLines: { $elemMatch: { lineItemId: input.lineItemId, productId: input.productId,
-        createdByEmployeeUserId: input.employeeId, removedAt: null } },
+      purchaseDraftLines: { $elemMatch: (draft as any).isCustom
+        ? { lineItemId: input.lineItemId, createdByEmployeeUserId: input.employeeId, removedAt: null }
+        : { lineItemId: input.lineItemId, productId: input.productId, createdByEmployeeUserId: input.employeeId, removedAt: null } },
     };
     const fence = await this.pickupModel.updateOne(fenceQuery, { $set: { updatedAt: new Date() } });
     if (!fence.matchedCount) throw new ConflictException('Pickup or purchase line changed while upload authorization was being prepared. Refresh and retry.');
@@ -142,7 +235,7 @@ export class ScrapPhotoEvidenceService {
     const draft = (pickup.purchaseDraftLines || []).find((line) => line.lineItemId === input.lineItemId && !line.removedAt);
     if (!draft || draft.createdByEmployeeUserId !== input.employeeId) throw new ConflictException('The active employee-owned purchase line no longer exists.');
     const evidence = await this.evidenceModel.findOne({ evidenceId: input.evidenceId, pickupId: input.pickupId,
-      lineItemId: input.lineItemId, productId: String(draft.productId), employeeId: input.employeeId });
+      lineItemId: input.lineItemId, productId: (draft as any).isCustom ? null : String(draft.productId), employeeId: input.employeeId });
     if (!evidence) throw new NotFoundException('Server-owned evidence record not found.');
     if (evidence.status === 'VERIFIED' || evidence.status === 'FINALIZED') {
       return { evidenceId: evidence.evidenceId, status: evidence.status, bytes: evidence.cloudinaryBytes,
@@ -158,7 +251,7 @@ export class ScrapPhotoEvidenceService {
     const claimId = randomUUID();
     const claimed = await this.evidenceModel.findOneAndUpdate({
       evidenceId: evidence.evidenceId, pickupId: input.pickupId, lineItemId: input.lineItemId,
-      productId: String(draft.productId), employeeId: input.employeeId, status: { $in: ['PENDING', 'UPLOADED'] },
+      productId: (draft as any).isCustom ? null : String(draft.productId), employeeId: input.employeeId, status: { $in: ['PENDING', 'UPLOADED'] },
       verificationAttempts: { $lt: MAX_VERIFICATION_ATTEMPTS },
       $or: [{ verificationLeaseExpiresAt: null }, { verificationLeaseExpiresAt: { $lte: now } }, { verificationLeaseExpiresAt: { $exists: false } }],
     }, { $set: { verificationLeaseId: claimId, verificationLeaseExpiresAt: new Date(now.getTime() + VERIFICATION_LEASE_MS), lastVerificationAttemptAt: now },
@@ -208,12 +301,19 @@ export class ScrapPhotoEvidenceService {
         const currentPickup = await this.pickupModel.findById(input.pickupId).session(session);
         const currentLine = currentPickup?.purchaseDraftLines?.find((line) => line.lineItemId === input.lineItemId && !line.removedAt);
         if (!currentPickup || currentPickup.status !== PickupStatus.IN_PROGRESS || String(currentPickup.assignment?.employeeProfileId || '') !== String(employee._id) ||
-          !currentLine || currentLine.createdByEmployeeUserId !== input.employeeId || String(currentLine.productId) !== String(draft.productId)) {
+          !currentLine || currentLine.createdByEmployeeUserId !== input.employeeId || (!(currentLine as any).isCustom && String(currentLine.productId) !== String(draft.productId)) ||
+          (claimed.pieceId && !currentLine.pieceIds?.includes(claimed.pieceId))) {
           throw new EvidenceStateChangedError();
         }
+        if (claimed.pieceId) {
+          const occupied = await this.evidenceModel.findOne({ pickupId: input.pickupId, lineItemId: input.lineItemId,
+            pieceId: claimed.pieceId, status: { $in: ['VERIFIED', 'FINALIZED'] } }).session(session);
+          if (occupied && occupied.evidenceId !== claimed.replacesEvidenceId) throw new EvidenceStateChangedError();
+        }
         const pickupFence = await this.pickupModel.updateOne({ _id: currentPickup._id, status: PickupStatus.IN_PROGRESS, __v: currentPickup.__v ?? 0,
-          'assignment.employeeProfileId': String(employee._id), purchaseDraftLines: { $elemMatch: { lineItemId: input.lineItemId,
-            productId: String(draft.productId), createdByEmployeeUserId: input.employeeId, removedAt: null } } }, { $inc: { __v: 1 } }, { session });
+          'assignment.employeeProfileId': String(employee._id), purchaseDraftLines: { $elemMatch: (draft as any).isCustom
+            ? { lineItemId: input.lineItemId, createdByEmployeeUserId: input.employeeId, removedAt: null }
+            : { lineItemId: input.lineItemId, productId: String(draft.productId), createdByEmployeeUserId: input.employeeId, removedAt: null } } }, { $inc: { __v: 1 } }, { session });
         if (!pickupFence.matchedCount) throw new EvidenceStateChangedError();
         const result = await this.evidenceModel.findOneAndUpdate({ evidenceId: claimed.evidenceId, status: { $in: ['PENDING', 'UPLOADED'] }, verificationLeaseId: claimId,
           cloudinaryAssetId: claimed.cloudinaryAssetId }, { $set: { status: 'VERIFIED', cloudinaryProviderAssetId: asset.assetId,
@@ -225,6 +325,18 @@ export class ScrapPhotoEvidenceService {
         { status: 'VERIFIED', at: verifiedAt, actorId: 'SERVER_VERIFIER' },
        ] } }, $inc: { __v: 1 } }, { new: true, session });
         if (!result) throw new EvidenceStateChangedError();
+        if (result.replacesEvidenceId) {
+          const replacedAt = new Date();
+          const previous = await this.evidenceModel.findOneAndUpdate({ evidenceId: result.replacesEvidenceId,
+            pickupId: input.pickupId, lineItemId: input.lineItemId, productId: (draft as any).isCustom ? null : String(draft.productId),
+            employeeId: input.employeeId, status: { $in: ['VERIFIED', 'FINALIZED'] },
+            ...(result.pieceId ? { pieceId: result.pieceId } : {}) }, {
+            $set: { status: 'REMOVED', removedAtServer: replacedAt, cleanupStatus: 'COMPLETE' },
+            $push: { lifecycleHistory: { status: 'REMOVED', at: replacedAt, actorId: input.employeeId, reasonCode: 'VERIFIED_REPLACEMENT' } },
+            $inc: { __v: 1 },
+          }, { new: true, session });
+          if (!previous) throw new EvidenceStateChangedError();
+        }
         return result;
       });
     } catch (error) {
@@ -254,7 +366,8 @@ export class ScrapPhotoEvidenceService {
     if (!original) throw new NotFoundException('Server-owned evidence record not found.');
     const existingSuccessor = await this.evidenceModel.findOne({ supersedesEvidenceId: original.evidenceId });
     if (existingSuccessor) return this.authorizeUpload({ pickupId: input.pickupId, lineItemId: input.lineItemId, productId: String(line.productId),
-      employeeId: input.employeeId, idempotencyKey: existingSuccessor.idempotencyKey });
+      employeeId: input.employeeId, idempotencyKey: existingSuccessor.idempotencyKey,
+      replacesEvidenceId: existingSuccessor.replacesEvidenceId, pieceId: existingSuccessor.pieceId });
     const authorizationExhausted = (original.uploadAuthorizationAttempts || 0) >= 3 && original.uploadAuthorizationExpiresAt && original.uploadAuthorizationExpiresAt.getTime() <= Date.now();
     const verificationExhausted = (original.verificationAttempts || 0) >= MAX_VERIFICATION_ATTEMPTS &&
       (!original.verificationLeaseExpiresAt || original.verificationLeaseExpiresAt.getTime() <= Date.now());
@@ -275,7 +388,9 @@ export class ScrapPhotoEvidenceService {
     const recoveryKey = `recovery-${original.evidenceId}`;
     const recovered = new this.evidenceModel({ pickupId: input.pickupId, lineItemId: input.lineItemId, productId: String(line.productId),
       employeeId: input.employeeId, mediaSource: 'EMPLOYEE_CAMERA', idempotencyKey: recoveryKey, status: 'PENDING',
-      supersedesEvidenceId: original.evidenceId, recoveryCount: (original.recoveryCount || 0) + 1,
+      supersedesEvidenceId: original.evidenceId, replacesEvidenceId: original.replacesEvidenceId,
+      pieceId: original.pieceId,
+      recoveryCount: (original.recoveryCount || 0) + 1,
       lifecycleHistory: [{ status: 'PENDING', at: new Date(), actorId: input.employeeId, reasonCode: 'CONTROLLED_RECOVERY' }] });
     let saved;
     try { saved = await recovered.save(); }
@@ -285,7 +400,8 @@ export class ScrapPhotoEvidenceService {
       if (!saved) throw new ConflictException('A concurrent evidence recovery could not be resolved safely.');
     }
     return this.authorizeUpload({ pickupId: input.pickupId, lineItemId: input.lineItemId, productId: String(line.productId),
-      employeeId: input.employeeId, idempotencyKey: saved.idempotencyKey });
+      employeeId: input.employeeId, idempotencyKey: saved.idempotencyKey, replacesEvidenceId: saved.replacesEvidenceId,
+      pieceId: saved.pieceId });
   }
 
   async removeEvidence(input: { pickupId: string; lineItemId: string; evidenceId: string; employeeId: string }) {
@@ -296,15 +412,20 @@ export class ScrapPhotoEvidenceService {
     if (!employee || String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) throw new ForbiddenException('Only the assigned employee may remove this evidence.');
     const line = (pickup.purchaseDraftLines || []).find((candidate) => candidate.lineItemId === input.lineItemId);
     if (!line || line.removedAt || line.createdByEmployeeUserId !== input.employeeId) throw new ForbiddenException('Evidence line ownership does not match this employee.');
+    const active = await this.evidenceModel.findOne({ evidenceId: input.evidenceId, pickupId: input.pickupId,
+      lineItemId: input.lineItemId, productId: String(line.productId), employeeId: input.employeeId,
+      status: { $in: ['PENDING', 'UPLOADED', 'VERIFIED', 'FAILED', 'FINALIZED'] } });
+    if (!active) throw new ConflictException('This photo is no longer active. Refresh the line.');
+    const originalStatus = active.status;
     const removedAt = new Date();
     const removed = await this.evidenceModel.findOneAndUpdate({ evidenceId: input.evidenceId, pickupId: input.pickupId, lineItemId: input.lineItemId,
-      productId: String(line.productId), employeeId: input.employeeId, status: { $in: ['PENDING', 'UPLOADED', 'VERIFIED', 'FAILED'] } }, {
-      $set: { status: 'REMOVED', removedAtServer: removedAt, cleanupStatus: 'PENDING' },
+      productId: String(line.productId), employeeId: input.employeeId, status: originalStatus }, {
+      $set: { status: 'REMOVED', removedAtServer: removedAt, cleanupStatus: originalStatus === 'FINALIZED' ? 'COMPLETE' : 'PENDING' },
       $unset: { verificationLeaseId: 1, verificationLeaseExpiresAt: 1 },
       $push: { lifecycleHistory: { status: 'REMOVED', at: removedAt, actorId: input.employeeId, reasonCode: 'EMPLOYEE_REMOVED' } }, $inc: { __v: 1 },
     }, { new: true });
-    if (!removed) throw new ConflictException('Only non-finalized evidence can be removed; finalized purchase evidence is immutable.');
-    await this.cleanupEvidenceAsset(removed);
+    if (!removed) throw new ConflictException('Photo state changed while removing it. Refresh the line.');
+    if (originalStatus !== 'FINALIZED') await this.cleanupEvidenceAsset(removed);
     const latest = await this.evidenceModel.findOne({ evidenceId: removed.evidenceId });
     return { evidenceId: removed.evidenceId, status: 'REMOVED', cleanupStatus: latest?.cleanupStatus || 'PENDING' };
   }
@@ -324,6 +445,7 @@ export class ScrapPhotoEvidenceService {
     return evidence.map((entry) => ({ evidenceId: entry.evidenceId, status: entry.status, createdAt: entry.createdAtServer,
       uploadedAt: entry.uploadedAtServer ?? null, verifiedAt: entry.verifiedAtServer ?? null, finalizedAt: entry.finalizedAtServer ?? null,
       removedAt: entry.removedAtServer ?? null, supersedesEvidenceId: entry.supersedesEvidenceId ?? null,
+      replacesEvidenceId: entry.replacesEvidenceId ?? null, pieceId: entry.pieceId ?? null,
       cleanupStatus: entry.cleanupStatus, failureCode: entry.lastVerificationFailureCode ?? null }));
   }
 
@@ -450,27 +572,27 @@ export class ScrapPhotoEvidenceService {
     }
   }
 
-  async getVerifiedEvidenceForMeasurement(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; evidenceIds: string[] }) {
+  async getVerifiedEvidenceForMeasurement(input: { pickupId: string; lineItemId: string; productId: string | null; employeeId: string; evidenceIds: string[] }) {
     const ids = [...new Set(input.evidenceIds)];
-    if (!ids.length || ids.length > 5 || ids.length !== input.evidenceIds.length) throw new ConflictException('Provide one to five distinct server evidence IDs.');
+    if (!ids.length || ids.length > 100000 || ids.length !== input.evidenceIds.length) throw new ConflictException('Provide distinct server evidence IDs.');
     const resolved = [];
     for (const evidenceId of ids) {
       const evidence = await this.evidenceModel.findOne({ evidenceId, pickupId: input.pickupId, lineItemId: input.lineItemId,
-        productId: input.productId, employeeId: input.employeeId, mediaSource: 'EMPLOYEE_CAMERA', status: 'VERIFIED' });
+        productId: input.productId, employeeId: input.employeeId, mediaSource: 'EMPLOYEE_CAMERA', status: { $in: ['VERIFIED', 'FINALIZED'] } });
       if (!evidence?.uploadedAtServer || !evidence.verifiedAtServer || !evidence.cloudinaryAssetId || !evidence.cloudinaryProviderAssetId ||
         !evidence.cloudinaryVersion || !evidence.cloudinaryFormat || !evidence.cloudinaryBytes || !evidence.cloudinaryWidth || !evidence.cloudinaryHeight ||
         evidence.cloudinaryResourceType !== 'image' || evidence.cloudinaryDeliveryType !== 'authenticated') {
         throw new ConflictException('Each purchase line requires server-verified evidence for its exact pickup, employee, product and line.');
       }
-      resolved.push({ evidenceId: evidence.evidenceId, uploadedBy: evidence.employeeId, uploadedAt: evidence.uploadedAtServer,
-        verifiedAt: evidence.verifiedAtServer, verificationStatus: 'VERIFIED' as const });
+      resolved.push({ evidenceId: evidence.evidenceId, pieceId: evidence.pieceId, uploadedBy: evidence.employeeId, uploadedAt: evidence.uploadedAtServer,
+        verifiedAt: evidence.verifiedAtServer, verificationStatus: evidence.status as 'VERIFIED' | 'FINALIZED' });
     }
     return resolved;
   }
 
-  async finalizeEvidenceForMeasurement(input: { pickupId: string; lineItemId: string; productId: string; employeeId: string; evidenceIds: string[] }, session: ClientSession) {
+  async finalizeEvidenceForMeasurement(input: { pickupId: string; lineItemId: string; productId: string | null; employeeId: string; evidenceIds: string[] }, session: ClientSession) {
     const ids = [...new Set(input.evidenceIds)];
-    if (!ids.length || ids.length !== input.evidenceIds.length || ids.length > 5) throw new ConflictException('Final measurement requires distinct verified evidence IDs.');
+    if (!ids.length || ids.length !== input.evidenceIds.length || ids.length > 100000) throw new ConflictException('Final measurement requires distinct verified evidence IDs.');
     const snapshots = [];
     for (const evidenceId of ids) {
       const finalizedAt = new Date();
@@ -491,7 +613,7 @@ export class ScrapPhotoEvidenceService {
         resolved.cloudinaryResourceType !== 'image' || resolved.cloudinaryDeliveryType !== 'authenticated') {
         throw new ConflictException('Verified evidence changed before the purchase line could be finalized.');
       }
-      snapshots.push({ evidenceId: resolved.evidenceId, uploadedBy: resolved.employeeId, uploadedAt: resolved.uploadedAtServer,
+      snapshots.push({ evidenceId: resolved.evidenceId, pieceId: resolved.pieceId, uploadedBy: resolved.employeeId, uploadedAt: resolved.uploadedAtServer,
         verifiedAt: resolved.verifiedAtServer, finalizedAt: resolved.finalizedAtServer, verificationStatus: 'FINALIZED' as const });
     }
     return snapshots;
@@ -505,10 +627,15 @@ export class ScrapPhotoEvidenceService {
     const draft = (pickup.purchaseDraftLines || []).find((line) => line.lineItemId === input.lineItemId);
     if (!draft || draft.createdByEmployeeUserId !== input.employeeId) throw new ForbiddenException('Evidence line ownership does not match this employee.');
     const evidence = await this.evidenceModel.findOne({ evidenceId: input.evidenceId, pickupId: input.pickupId,
-      lineItemId: input.lineItemId, productId: String(draft.productId), employeeId: input.employeeId, status: { $in: ['VERIFIED', 'FINALIZED'] } });
+      lineItemId: input.lineItemId, productId: (draft as any).isCustom ? null : String(draft.productId), employeeId: input.employeeId, status: { $in: ['VERIFIED', 'FINALIZED'] } });
     if (!evidence?.cloudinaryAssetId || !evidence.cloudinaryProviderAssetId || evidence.cloudinaryResourceType !== 'image' ||
       evidence.cloudinaryDeliveryType !== 'authenticated' || !evidence.cloudinaryVersion || !evidence.cloudinaryFormat ||
       !evidence.cloudinaryBytes || !evidence.cloudinaryWidth || !evidence.cloudinaryHeight) throw new NotFoundException('Verified evidence media is not available.');
+    // The isolated media adapter creates its deterministic image lazily. A saved
+    // fixture can be previewed before this process has verified any new uploads.
+    if (process.env.NODE_ENV === 'test' && process.env.ISOLATED_TEST_MEDIA_ADAPTER === 'true') {
+      await getPurchaseEvidenceAsset(evidence.cloudinaryAssetId);
+    }
     const url = authenticatedPurchaseEvidenceUrl({ assetId: evidence.cloudinaryAssetId, version: evidence.cloudinaryVersion, format: evidence.cloudinaryFormat });
     if (!url) throw new ServiceUnavailableException('Authenticated evidence media is not configured.');
     const response = await fetch(url, { signal: AbortSignal.timeout(10000) });

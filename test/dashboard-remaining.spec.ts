@@ -24,9 +24,15 @@ function booking(covered = true) {
         location: { coordinates: [80.6, 16.5] },
       })),
     },
-    divisionService: {
-      findDivisionForAddress: vi.fn(async () => (covered ? { _id: id } : null)),
+    canonicalLocationService: {
+      getCanonicalDivision: vi.fn(async () => ({
+        _id: id,
+      })),
     },
+    googleGeoService: { reverse: vi.fn(async () => {
+      if (!covered) throw new Error('Location lookup unavailable');
+      return { resolved: true, city: 'Vijayawada', state: 'Andhra Pradesh', country: 'India' };
+    }) },
     financialPosting: { pickupCompletionAccountReadiness: vi.fn(async () => ({ ready: true, missingAccountCodes: [] })) },
     settingsService: {
       getWorkingDays: vi.fn(async () => [1, 2, 3, 4, 5, 6, 7]),
@@ -84,6 +90,11 @@ function booking(covered = true) {
       })),
     },
   });
+  const requestPickup = PickupsService.prototype.requestPickup;
+  service.requestPickup = (customerId: string, dto: any, actor?: any) => requestPickup.call(service, customerId, {
+    ...dto,
+    deviceLocation: { lat: 16.5, lng: 80.6, accuracyMeters: 20, capturedAt: new Date().toISOString() },
+  }, actor);
   return { service, created };
 }
 describe('Remaining dashboard integration safeguards', () => {
@@ -141,7 +152,7 @@ describe('Remaining dashboard integration safeguards', () => {
     });
     expect(created.mock.calls[0][0][0].divisionId).toBe(id);
   });
-  it('rejects unsupported coverage without creating an unlocated pickup', async () => {
+  it('requests verification when geocoding is unavailable without creating a pickup', async () => {
     const { service, created } = booking(false);
     await expect(
       service.requestPickup(id, {
@@ -153,7 +164,7 @@ describe('Remaining dashboard integration safeguards', () => {
         estimatedWeightRangeRevision: 1,
         settlementPreference: 'CASH',
       }),
-    ).rejects.toThrow('coverage');
+    ).rejects.toThrow('Check your location and pickup address again');
     expect(created).not.toHaveBeenCalled();
   });
   it('does not auto-insert example stock/financial records in normal startup', async () => {

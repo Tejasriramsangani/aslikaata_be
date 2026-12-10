@@ -1,0 +1,504 @@
+{
+  "source": "Live Google Places Autocomplete and Place Details; existing compiled GoogleGeoService.toPlace and validateCustomerPickupServiceability",
+  "databaseConnected": false,
+  "pickupWritesAttempted": false,
+  "locationsQueried": 10,
+  "totalGoogleRequests": 20,
+  "supported": {
+    "pass": 6,
+    "total": 6
+  },
+  "unsupported": {
+    "pass": 4,
+    "total": 4
+  },
+  "results": [
+    {
+      "location": "Benz Circle, Vijayawada",
+      "googlePrediction": "Benz Circle, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJc_bYUb_6NToRCTO7L3gZz6s",
+      "structuredComponents": [
+        {
+          "value": "Benz Circle",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Ntr",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.4956621,
+        "longitude": 80.6542015
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Madhura Nagar, Vijayawada",
+      "googlePrediction": "Madhura Nagar, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJZ3-kd0blNToRwcfeS8nYct0",
+      "structuredComponents": [
+        {
+          "value": "Madhura Nagar",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Krishna",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.5281627,
+        "longitude": 80.652785
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Patamata, Vijayawada",
+      "googlePrediction": "Patamata, Benz Circle, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJS5Mj29z6NToRQmhwUF2PjWs",
+      "structuredComponents": [
+        {
+          "value": "Patamata",
+          "types": [
+            "sublocality_level_2",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Benz Circle",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Krishna",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.495035,
+        "longitude": 80.6618234
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Gunadala, Vijayawada",
+      "googlePrediction": "Gunadala, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJO3ONHCzlNToR9nRRcMz5XTg",
+      "structuredComponents": [
+        {
+          "value": "Gunadala",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Krishna",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.523327,
+        "longitude": 80.6688054
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "One Town, Vijayawada",
+      "googlePrediction": "One Town, 1 Town, Kaleswara Rao Market, Tarapet, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJ2ZnQE-DvNToRZIyyNQ0ExwI",
+      "structuredComponents": [
+        {
+          "value": "1 Town",
+          "types": [
+            "neighborhood"
+          ]
+        },
+        {
+          "value": "Kaleswara Rao Market",
+          "types": [
+            "sublocality_level_2",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Tarapet",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Ntr",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.5128439,
+        "longitude": 80.61139709999999
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Bhavanipuram, Vijayawada",
+      "googlePrediction": "Bhavanipuram, V D Puram, Vijayawada, Andhra Pradesh",
+      "placeId": "ChIJRUW8AM_vNToRsB8gscTc1Fs",
+      "structuredComponents": [
+        {
+          "value": "Bhavanipuram",
+          "types": [
+            "sublocality_level_2",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "V D Puram",
+          "types": [
+            "sublocality_level_1",
+            "sublocality"
+          ]
+        },
+        {
+          "value": "Vijayawada",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Ntr",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Vijayawada",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.5336501,
+        "longitude": 80.5992125
+      },
+      "expected": "SERVICEABLE",
+      "actual": "SERVICEABLE",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Guntur, Andhra Pradesh, India",
+      "googlePrediction": "Guntur, Andhra Pradesh, India",
+      "placeId": "ChIJhXd4sVx1SjoRlObxkN2ZeZ8",
+      "structuredComponents": [
+        {
+          "value": "Guntur",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Guntur",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Guntur",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.3066525,
+        "longitude": 80.4365402
+      },
+      "expected": "NOT_SERVICEABLE",
+      "actual": "NOT_SERVICEABLE",
+      "serviceabilityCode": "PICKUP_ADDRESS_OUTSIDE_SERVICE_AREA",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Tenali, Andhra Pradesh, India",
+      "googlePrediction": "Tenali, Andhra Pradesh, India",
+      "placeId": "ChIJj_-nCQkGSjoRFOUFDmN53sw",
+      "structuredComponents": [
+        {
+          "value": "Tenali",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Guntur",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Tenali",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.237932999999998,
+        "longitude": 80.6444099
+      },
+      "expected": "NOT_SERVICEABLE",
+      "actual": "NOT_SERVICEABLE",
+      "serviceabilityCode": "PICKUP_ADDRESS_OUTSIDE_SERVICE_AREA",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Hyderabad, Telangana, India",
+      "googlePrediction": "Hyderabad, Telangana, India",
+      "placeId": "ChIJx9Lr6tqZyzsRwvu6koO3k64",
+      "structuredComponents": [
+        {
+          "value": "Hyderabad",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Telangana",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Hyderabad",
+        "state": "Telangana",
+        "country": "India",
+        "latitude": 17.406498,
+        "longitude": 78.47724389999999
+      },
+      "expected": "NOT_SERVICEABLE",
+      "actual": "NOT_SERVICEABLE",
+      "serviceabilityCode": "PICKUP_ADDRESS_OUTSIDE_SERVICE_AREA",
+      "outcome": "PASS",
+      "googleRequests": 2
+    },
+    {
+      "location": "Mangalagiri, Andhra Pradesh, India",
+      "googlePrediction": "Mangalagiri, Andhra Pradesh, India",
+      "placeId": "ChIJQcwsTjjxNToRL5G5WPWOsO0",
+      "structuredComponents": [
+        {
+          "value": "Mangalagiri",
+          "types": [
+            "locality"
+          ]
+        },
+        {
+          "value": "Guntur",
+          "types": [
+            "administrative_area_level_3"
+          ]
+        },
+        {
+          "value": "Andhra Pradesh",
+          "types": [
+            "administrative_area_level_1"
+          ]
+        },
+        {
+          "value": "India",
+          "types": [
+            "country"
+          ]
+        }
+      ],
+      "resolved": {
+        "city": "Mangalagiri",
+        "state": "Andhra Pradesh",
+        "country": "India",
+        "latitude": 16.4345712,
+        "longitude": 80.5662454
+      },
+      "expected": "NOT_SERVICEABLE",
+      "actual": "NOT_SERVICEABLE",
+      "serviceabilityCode": "PICKUP_ADDRESS_OUTSIDE_SERVICE_AREA",
+      "outcome": "PASS",
+      "googleRequests": 2
+    }
+  ]
+}

@@ -11,7 +11,8 @@ export class ScrapPhotoEvidence {
   @Prop({ type: String, required: true, unique: true, default: () => randomUUID() }) evidenceId: string;
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Pickup', required: true, index: true }) pickupId: string;
   @Prop({ type: String, required: true }) lineItemId: string;
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true }) productId: string;
+  @Prop({ type: String, default: undefined }) pieceId?: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: false, default: null }) productId?: string | null;
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true }) employeeId: string;
   @Prop({ type: String, enum: ['EMPLOYEE_CAMERA'], required: true }) mediaSource: 'EMPLOYEE_CAMERA';
   // Omit these fields while pending; a sparse index with explicit nulls would collide.
@@ -36,6 +37,7 @@ export class ScrapPhotoEvidence {
   @Prop({ type: String, default: undefined }) lastVerificationFailureCode?: string;
   @Prop({ type: Number, default: 0 }) recoveryCount: number;
   @Prop({ type: String, default: undefined }) supersedesEvidenceId?: string;
+  @Prop({ type: String, default: undefined }) replacesEvidenceId?: string;
   @Prop({ type: String, enum: ['NOT_REQUIRED', 'PENDING', 'COMPLETE', 'FAILED'], default: 'NOT_REQUIRED' }) cleanupStatus: 'NOT_REQUIRED' | 'PENDING' | 'COMPLETE' | 'FAILED';
   @Prop({ type: Date, default: null }) cleanupAttemptedAt?: Date | null;
   @Prop({ type: [{ status: { type: String, enum: SCRAP_EVIDENCE_STATUSES, required: true }, at: { type: Date, required: true }, actorId: { type: String, required: true }, reasonCode: { type: String, default: null } }], default: [] }) lifecycleHistory: Array<{ status: ScrapEvidenceStatus; at: Date; actorId: string; reasonCode?: string | null }>;

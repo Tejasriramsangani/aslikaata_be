@@ -719,10 +719,14 @@ export class AdminPickupActivityController {
     const items = (pickup.items || []).map((item) => ({
       categoryId: item.categoryId,
       productName: item.productName || item.categoryId || 'Scrap Material',
+      unit: item.unit ?? 'KG',
+      pricingModel: item.pricingModel ?? 'FIXED_PER_KG',
+      pieceCount: item.pieceCount ?? 0,
       grossWeightGrams: item.grossWeightGrams,
       wastageGrams: item.wastageGrams,
       netWeightGrams: item.netWeightGrams,
       ratePerKgSnapshot: item.ratePerKgSnapshot,
+      appliedUnitRatePaise: item.appliedUnitRatePaise ?? item.ratePerKgSnapshot,
       amount: item.amount,
     }));
 
@@ -808,6 +812,7 @@ export class AdminPickupActivityController {
         grossWeightGrams: pickup.totals?.grossWeightGrams,
         wastageGrams: pickup.totals?.wastageGrams,
         netWeightGrams: pickup.totals?.netWeightGrams,
+        totalPieceCount: pickup.totals?.totalPieceCount ?? items.reduce((sum, item) => sum + (item.unit === 'PIECE' ? item.pieceCount : 0), 0),
         totalAmount: pickup.totals?.totalAmount,
       },
       settlement: settlement || null,

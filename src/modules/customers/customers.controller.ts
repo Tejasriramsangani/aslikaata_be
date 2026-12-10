@@ -35,6 +35,19 @@ export class CustomersController {
     return this.customersService.updateProfile(user.userId, dto);
   }
 
+  @Post('profile/photo/authorize')
+  async authorizeProfilePhoto(@CurrentUser() user: CurrentUserPayload) {
+    return this.customersService.authorizeProfilePhoto(user.userId);
+  }
+
+  @Post('profile/photo/confirm')
+  async confirmProfilePhoto(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() response: any,
+  ) {
+    return this.customersService.confirmProfilePhoto(user.userId, response);
+  }
+
   @Get('payment-preference')
   async getPaymentPreference(@CurrentUser() user: CurrentUserPayload) {
     return this.customersService.getPaymentPreference(user.userId);

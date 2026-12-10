@@ -181,7 +181,11 @@ export class EmployeesService implements OnModuleInit {
       const employeeCode = await this.sequenceService.generateEmployeeCode(
         async (code) => !!(await this.profileModel.exists({ employeeCode: code })),
       );
-      const defaultDivision = await this.divisionModel?.findOne({ isActive: true, isDefault: true }).select('_id').lean();
+      const matches = await this.divisionModel?.find({ code: 'VJA_C' }).select('_id isActive').lean();
+      if (!matches || matches.length !== 1 || !matches[0].isActive) {
+        throw new Error('Canonical active Service Location (VJA_C) is missing, duplicated, or inactive.');
+      }
+      const defaultDivision = matches[0];
       profile = await this.profileModel.create({
         userId,
         employeeCode,
@@ -272,6 +276,11 @@ export class EmployeesService implements OnModuleInit {
     profile.onDuty = onDuty;
     profile.dutyChangedAt = new Date();
     await profile.save();
+    if (this.outboxService) {
+      await this.outboxService.createEvent('employee.duty_changed', {
+        employeeProfileId: String(profile._id),
+      });
+    }
     return { onDuty: profile.onDuty, dutyChangedAt: profile.dutyChangedAt };
   }
 

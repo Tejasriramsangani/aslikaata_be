@@ -58,7 +58,13 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
     sendEachForMulticast.mockResolvedValue({ failureCount: 0, responses: [{ success: true }] });
     const svc = build({ FB_PROJECT_ID: 'my-proj', FB_CLIENT_EMAIL: 'svc@my-proj.iam.gserviceaccount.com', FB_PRIVATE_KEY: PEM });
 
-    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
 
     expect(cert).toHaveBeenCalledWith({
       projectId: 'my-proj',
@@ -76,7 +82,13 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
       FB_CLIENT_EMAIL: 'e@p.iam.gserviceaccount.com',
       FB_PRIVATE_KEY: `"${PEM.replace(/\n/g, '\\n')}"`,
     });
-    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
     expect(cert.mock.calls[0][0].privateKey).toBe(PEM);
   });
 
@@ -95,7 +107,13 @@ describe('PushService credentials from FB_PROJECT_ID / FB_CLIENT_EMAIL / FB_PRIV
       FB_PRIVATE_KEY: PEM,
       FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'from-json' }),
     });
-    await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await svc.sendToUser('u1', NotificationAudience.CUSTOMER, { title: 'T', body: 'B' });
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
     expect(cert.mock.calls[0][0].projectId).toBe('from-fb');
   });
 });

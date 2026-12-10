@@ -57,3 +57,9 @@ Thumbs.db
 *.p12
 *.pfx
 .production-credentials.json
+.backups/
+
+.staging-credentials.json
+
+.env.backup*
+.cf04c-connected-runtime.mjs

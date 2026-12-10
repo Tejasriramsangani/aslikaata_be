@@ -78,8 +78,16 @@ async function main() {
     const categoryId = new ObjectId();
     const productId = new ObjectId();
     const rateId = new ObjectId();
+    const pieceProductId = new ObjectId();
+    const pieceRateId = new ObjectId();
+    const pieceScrapTypeId = new ObjectId();
+    const mixedScrapTypeId = new ObjectId();
     const slotId = new ObjectId();
     const pickupId = new ObjectId();
+    const addressId = new ObjectId();
+    const weightRangeId = new ObjectId();
+    const historicalDonationId = new ObjectId();
+    const donationRecipientId = new ObjectId();
     const pickupCode = 'AK-TEST-LIFE-01';
 
     await db.collection('divisions').insertOne({
@@ -89,6 +97,7 @@ async function main() {
       city: 'Vijayawada',
       state: 'Andhra Pradesh',
       isActive: true,
+      pincodes: ['520001'],
     });
     await db.collection('divisions').insertOne({
       _id: foreignDivisionId,
@@ -100,7 +109,7 @@ async function main() {
     });
 
     await db.collection('financial_accounts').insertMany(
-      ['PICKUP_ACQUISITION_EXPENSE', 'PICKUP_PAYABLES', 'CASH'].map((code) => ({
+      ['PICKUP_ACQUISITION_EXPENSE', 'PICKUP_PAYABLES', 'CASH', 'UPI_CLEARING'].map((code) => ({
         _id: new ObjectId(),
         divisionId: null,
         code,
@@ -177,6 +186,7 @@ async function main() {
       _id: productId,
       categoryId,
       name: 'Copper Wire',
+      code: `test-copper-${productId.toString().slice(-8)}`,
       pricingModel: 'FIXED_PER_KG',
       unit: 'KG',
       isActive: true,
@@ -191,6 +201,48 @@ async function main() {
       effectiveTo: null,
       isActive: true,
     });
+    await db.collection('scrapproducts').insertOne({
+      _id: pieceProductId,
+      categoryId,
+      name: 'Test Piece Product',
+      code: `test-piece-product-${pieceProductId.toString().slice(-8)}`,
+      pricingModel: 'FIXED_PER_PIECE',
+      unit: 'PIECE',
+      isActive: true,
+      archivedAt: null,
+    });
+    await db.collection('scraprates').insertOne({
+      _id: pieceRateId,
+      productId: pieceProductId,
+      pricingModel: 'FIXED_PER_PIECE',
+      measurementUnit: 'PIECE',
+      ratePerPiece: 1750,
+      effectiveFrom: new Date(Date.now() - 86400_000),
+      effectiveTo: null,
+      isActive: true,
+    });
+    await db.collection('scraptypes').insertOne({
+      _id: pieceScrapTypeId,
+      code: `test-piece-${pieceProductId.toString().slice(-8)}`,
+      name: 'Isolated Test Piece Product',
+      mappingMode: 'PRODUCTS',
+      mappedCategoryIds: [],
+      mappedProductIds: [String(pieceProductId)],
+      displayOrder: 999,
+      isActive: true,
+      archivedAt: null,
+    });
+    await db.collection('scraptypes').insertOne({
+      _id: mixedScrapTypeId,
+      code: `test-mixed-${pieceProductId.toString().slice(-8)}`,
+      name: 'Isolated Test Mixed Collection',
+      mappingMode: 'PRODUCTS',
+      mappedCategoryIds: [],
+      mappedProductIds: [String(productId), String(pieceProductId)],
+      displayOrder: 1000,
+      isActive: true,
+      archivedAt: null,
+    });
 
     await db.collection('timeslots').insertOne({
       _id: slotId,
@@ -199,6 +251,19 @@ async function main() {
       displayLabel: '10:00 AM - 12:00 PM',
       maxPickups: 10,
       isActive: true,
+    });
+
+    await db.collection('addresses').insertOne({
+      _id: addressId, userId: customerId, label: 'HOME', line1: '101 Isolated Test Lane',
+      city: 'Vijayawada', state: 'Andhra Pradesh', pincode: '520001',
+      location: { type: 'Point', coordinates: [80.648, 16.506] }, isDefault: true,
+    });
+    await db.collection('weightranges').insertOne({
+      _id: weightRangeId, name: 'TEST_SMALL', displayLabel: '1–10 kg',
+      minGrams: 1000, maxGrams: 10000, revision: 1, isActive: true, isArchived: false,
+    });
+    await db.collection('donationrecipients').insertOne({
+      _id: donationRecipientId, name: 'Historical Test Recipient', displayOrder: 1, isActive: true,
     });
 
     await db.collection('pickups').insertOne({
@@ -213,15 +278,28 @@ async function main() {
       timeSlotSnapshot: { displayLabel: '10:00 AM - 12:00 PM', startTime: '10:00', endTime: '12:00' },
       addressSnapshot: { line1: 'Test St', city: 'Vijayawada', state: 'Andhra Pradesh', pincode: '520001' },
       categories: [categoryId],
+      selectedScrapTypes: [`test-mixed-${pieceProductId.toString().slice(-8)}`],
+      selectedScrapTypeSnapshots: [{ id: String(mixedScrapTypeId), code: `test-mixed-${pieceProductId.toString().slice(-8)}`, name: 'Isolated Test Mixed Collection', mappedProductIds: [String(productId), String(pieceProductId)] }],
+      requestedProducts: [String(productId), String(pieceProductId)],
       estimatedWeightRangeId: new ObjectId(),
       estimatedWeightSnapshot: { name: '10-20 kg', displayLabel: '10-20 kg', minGrams: 10000, maxGrams: 20000 },
       settlementPreference: 'CASH',
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    await db.collection('pickups').insertOne({
+      _id: historicalDonationId, pickupCode: 'AK-TEST-LEGACY-DONATE', customerId, divisionId,
+      status: 'SCHEDULED', pickupSize: 'SMALL', scheduledDate: new Date(Date.now() + 3 * 86400_000 + 5.5 * 3600_000).toISOString().slice(0, 10),
+      timeSlotId: slotId, timeSlotSnapshot: { displayLabel: '10:00 AM - 12:00 PM', startTime: '10:00', endTime: '12:00' },
+      addressSnapshot: { line1: '101 Isolated Test Lane', city: 'Vijayawada', state: 'Andhra Pradesh', pincode: '520001' },
+      categories: [categoryId], estimatedWeightRangeId: weightRangeId,
+      estimatedWeightSnapshot: { name: 'TEST_SMALL', displayLabel: '1–10 kg', minGrams: 1000, maxGrams: 10000 },
+      settlementPreference: 'DONATE', donationRecipientId, createdAt: new Date(), updatedAt: new Date(),
+    });
 
     const tokens = {
       admin: await mkToken(adminId, ['ADMIN'], 'ADMIN'),
+      dispatcher: await mkToken(adminId, ['ADMIN'], 'DISPATCHER'),
       customer: await mkToken(customerId, ['CUSTOMER']),
       employeeUser: await mkToken(empUserId, ['EMPLOYEE']),
       otherEmployeeUser: await mkToken(otherEmpUserId, ['EMPLOYEE']),
@@ -262,14 +340,26 @@ async function main() {
           division: String(divisionId),
           foreignDivision: String(foreignDivisionId),
           product: String(productId),
+          pieceProduct: String(pieceProductId),
+          pieceScrapType: String(pieceScrapTypeId),
+          mixedScrapType: String(mixedScrapTypeId),
+          address: String(addressId),
+          weightRange: String(weightRangeId),
+          slot: String(slotId),
+          category: String(categoryId),
+          historicalDonation: String(historicalDonationId),
           vehicleType: 'AUTO',
           vehicleNumber: 'TEST-E2E-01',
         },
+        items: [
+          { id: String(productId), pricingModel: 'FIXED_PER_KG', unit: 'KG', grossWeightGrams: 10000, wastageGrams: 500 },
+          { id: String(pieceProductId), pricingModel: 'FIXED_PER_PIECE', unit: 'PCS', pieceCount: 3 },
+        ],
       }, null, 2),
     );
     fs.writeFileSync(
       path.join(runtimeDir, 'pickup.json'),
-      JSON.stringify({ id: String(pickupId), code: pickupCode, scenario: 'kg' }, null, 2),
+      JSON.stringify({ id: String(pickupId), code: pickupCode, scenario: 'mixed' }, null, 2),
     );
 
     const exitCode = await new Promise((resolve) => {
@@ -296,6 +386,7 @@ async function main() {
     process.exitCode = exitCode || 0;
   } finally {
     backend.kill('SIGTERM');
+    if (!path.resolve(runtimeDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error('Refusing to remove an integration runtime outside the temporary directory');
     fs.rmSync(runtimeDir, { recursive: true, force: true });
     await repl.stop();
   }

@@ -85,7 +85,7 @@ describe('server-owned draft purchase lines', () => {
     await expect(service.createDraftPurchaseLine(pickupId, employeeUserId, { productId, idempotencyKey: 'unauthorized' })).rejects.toThrow(/assigned employee/i);
     service.catalogService.listProducts.mockResolvedValueOnce([] as any);
     await expect(service.createDraftPurchaseLine(pickupId, employeeUserId, { productId, idempotencyKey: 'inactive' })).rejects.toThrow(/inactive or unavailable/i);
-    record.status = PickupStatus.SUMMARY_READY;
+    record.status = PickupStatus.CUSTOMER_CONFIRMED;
     await expect(service.createDraftPurchaseLine(pickupId, employeeUserId, { productId, idempotencyKey: 'late' })).rejects.toThrow(/active collection/i);
   });
 

@@ -51,7 +51,13 @@ describe('Fast2SmsService (Quick SMS route)', () => {
     vi.stubGlobal('fetch', fetchMock);
     const svc = new Fast2SmsService(config({ FAST2SMS_API_KEY: 'k' }) as any);
 
-    expect(await svc.sendOtp('+91 98480-11111', '654321', 'LOGIN')).toBe(true);
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      expect(await svc.sendOtp('+91 98480-11111', '654321', 'LOGIN')).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
     const body = JSON.parse((fetchMock.mock.calls[0] as any)[1].body);
     expect(body).toMatchObject({ route: 'q', numbers: '9848011111' });
     expect(body.message).toContain('654321');
@@ -63,7 +69,13 @@ describe('Fast2SmsService (Quick SMS route)', () => {
     vi.stubGlobal('fetch', fetchMock);
     const svc = new Fast2SmsService(config({ FAST2SMS_API_KEY: 'k', FAST2SMS_ROUTE: 'otp' }) as any);
 
-    await svc.sendOtp('9848011111', '654321', 'LOGIN');
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await svc.sendOtp('9848011111', '654321', 'LOGIN');
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
     expect(JSON.parse((fetchMock.mock.calls[0] as any)[1].body)).toMatchObject({ route: 'otp', variables_values: '654321' });
   });
 

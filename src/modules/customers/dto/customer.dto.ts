@@ -14,10 +14,14 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 export class UpdateCustomerProfileDto {
   @IsNotEmpty()
   @IsString()
+  @Transform(({ value }) => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : value)
+  @MaxLength(120)
+  @Matches(/^(?=(?:.*\p{L}){2})[\p{L}\p{M}\p{N} .'’\-]+$/u, { message: 'Enter a name with at least two letters.' })
   fullName: string;
 
   @IsOptional()
@@ -30,8 +34,8 @@ export class UpdateCustomerProfileDto {
 }
 
 export class SavePaymentPreferenceDto {
-  @IsIn(['CASH', 'UPI', 'DONATE'])
-  method: 'CASH' | 'UPI' | 'DONATE';
+  @IsIn(['CASH', 'UPI'])
+  method: 'CASH' | 'UPI';
 
   @IsOptional()
   @IsString()

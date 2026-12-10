@@ -6,6 +6,7 @@ import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { DeviceToken, DeviceTokenDocument } from './schemas/device-token.schema.js';
 import { NotificationAudience } from './schemas/notification.schema.js';
+import { assertLiveExternalSideEffectsAllowed } from '../../common/config/environment-isolation.js';
 
 /**
  * Turns a private key pasted into .env into a proper PEM. Handles the usual mishaps:
@@ -142,7 +143,8 @@ export class PushService {
   /** Best-effort: never throws, so a push failure cannot break a business flow or retry an outbox event. */
   async sendToUser(userId: string, audience: NotificationAudience, message: PushMessage): Promise<void> {
     try {
-      const messaging = this.getMessaging();
+      assertLiveExternalSideEffectsAllowed('FIREBASE_PUSH');
+    const messaging = this.getMessaging();
       if (!messaging) return;
 
       const devices = await this.deviceModel.find({ userId, audience }).select('token');

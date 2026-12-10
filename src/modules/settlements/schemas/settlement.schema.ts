@@ -78,3 +78,11 @@ export class Settlement {
 }
 
 export const SettlementSchema = SchemaFactory.createForClass(Settlement);
+SettlementSchema.index(
+  { upiReference: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { upiReference: { $type: 'string' } },
+    name: 'unique_settlement_upi_reference',
+  },
+);

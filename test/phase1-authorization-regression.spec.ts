@@ -40,7 +40,7 @@ describe('Phase 1 object and session authorization', () => {
   it('rejects an invalid pickup address instead of creating or selecting a different address', async () => {
     const service: any = Object.create(PickupsService.prototype);
     service.addressModel = { findOne: vi.fn().mockResolvedValue(null), create: vi.fn() };
-    await expect(service.requestPickup(userId, { addressId: pickupId })).rejects.toThrow('Select a valid pickup address');
+    await expect(service.requestPickup(userId, { addressId: pickupId, settlementPreference: 'CASH' })).rejects.toThrow('Select a valid pickup address');
     expect(service.addressModel.create).not.toHaveBeenCalled();
   });
 

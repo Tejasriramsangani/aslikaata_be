@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ISmsService, type OtpDeliveryContext } from './sms.interface.js';
+import { assertLiveExternalSideEffectsAllowed } from '../../../common/config/environment-isolation.js';
 
 const FAST2SMS_URL = 'https://www.fast2sms.com/dev/bulkV2';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -107,6 +108,7 @@ export class Fast2SmsService implements ISmsService {
     }
 
     try {
+      assertLiveExternalSideEffectsAllowed('FAST2SMS_OTP');
       const response = await fetch(FAST2SMS_URL, {
         method: 'POST',
         headers: { authorization: this.apiKey, 'Content-Type': 'application/json' },

@@ -123,32 +123,7 @@ export class AdminPickupEvidenceService {
     const customerFailedCount = customerPhotos.filter((p) => p.status === 'FAILED').length;
 
     const draftLines = (pickup.purchaseDraftLines || []).filter((l) => !l.removedAt);
-    const finalizedItems = pickup.items || [];
-    const applicableLines = finalizedItems.length > 0
-      ? finalizedItems.map((it, idx) => ({
-          lineItemId: (it as { lineItemId?: string }).lineItemId || draftLines[idx]?.lineItemId || `line-${idx}`,
-          productId: String(it.productId || draftLines[idx]?.productId || ''),
-          productName: it.productName || 'Scrap Item',
-          unit: it.unit || 'KG',
-          netWeightGrams: it.netWeightGrams ?? 0,
-          pieceCount: it.pieceCount ?? 0,
-          ratePerKgSnapshot: it.ratePerKgSnapshot ?? 0,
-          appliedUnitRatePaise: it.appliedUnitRatePaise ?? 0,
-          amount: it.amount ?? 0,
-          finalized: true,
-        }))
-      : draftLines.map((dl) => ({
-          lineItemId: dl.lineItemId,
-          productId: String(dl.productId),
-          productName: 'Draft Purchase Line',
-          unit: 'KG',
-          netWeightGrams: 0,
-          pieceCount: 0,
-          ratePerKgSnapshot: 0,
-          appliedUnitRatePaise: 0,
-          amount: 0,
-          finalized: false,
-        }));
+    const applicableLines = this.buildApplicableEvidenceLines(pickup);
 
     const exceptions: EvidenceExceptionItem[] = [];
     const seenAssets = new Map<string, string>();
@@ -181,7 +156,9 @@ export class AdminPickupEvidenceService {
     let missingCount = 0;
     let pendingCount = 0;
     let failedCount = 0;
-    let finalizedCount = 0;
+    let finalizedLineCount = 0;
+    let finalizedPhotoCount = 0;
+    let verifiedPhotoCount = 0;
 
     for (const line of applicableLines) {
       const lineEvs = employeeEvidence.filter((e) => e.lineItemId === line.lineItemId);
@@ -190,9 +167,41 @@ export class AdminPickupEvidenceService {
       const pending = lineEvs.filter((e) => e.status === 'PENDING' || e.status === 'UPLOADED');
       const failed = lineEvs.filter((e) => e.status === 'FAILED');
 
-      if (valid.length > 0) {
+      finalizedPhotoCount += finalized.length;
+      verifiedPhotoCount += valid.length;
+
+      const pieceIds = Array.isArray(line.pieceIds) ? line.pieceIds : [];
+      if (pieceIds.length > 0) {
+        const missingPieceIds = pieceIds.filter(
+          (pid) => !valid.some((e) => e.pieceId === pid),
+        );
+        if (missingPieceIds.length === 0) {
+          coveredCount += 1;
+          if (pieceIds.every((pid) => finalized.some((e) => e.pieceId === pid))) {
+            finalizedLineCount += 1;
+          }
+        } else {
+          const anyPending = missingPieceIds.some((pid) => pending.some((e) => e.pieceId === pid));
+          const anyFailed = missingPieceIds.some((pid) => failed.some((e) => e.pieceId === pid));
+          if (anyPending) {
+            pendingCount += 1;
+          } else if (anyFailed) {
+            failedCount += 1;
+          } else {
+            missingCount += 1;
+            if (TERMINAL_STATUSES.has(pickup.status) && pickup.status === PickupStatus.COMPLETED) {
+              exceptions.push({
+                code: 'MISSING_MANDATORY_EVIDENCE',
+                severity: 'HIGH',
+                message: `Mandatory employee photo missing for ${missingPieceIds.length} piece(s) of ${line.productName}.`,
+                lineItemId: line.lineItemId,
+              });
+            }
+          }
+        }
+      } else if (valid.length > 0) {
         coveredCount += 1;
-        if (finalized.length > 0) finalizedCount += 1;
+        if (finalized.length > 0) finalizedLineCount += 1;
       } else if (pending.length > 0) {
         pendingCount += 1;
       } else if (failed.length > 0) {
@@ -263,10 +272,13 @@ export class AdminPickupEvidenceService {
       missingEmployeeLineCount: missingCount,
       pendingEmployeeLineCount: pendingCount,
       failedEmployeeLineCount: failedCount,
-      finalizedEmployeeEvidenceCount: finalizedCount,
+      finalizedEmployeeLineCount: finalizedLineCount,
+      finalizedEmployeeEvidenceCount: finalizedPhotoCount,
+      individualFinalizedPhotoCount: finalizedPhotoCount,
+      individualVerifiedPhotoCount: verifiedPhotoCount,
       coveragePercent,
       applicabilityStatus: isLegacy ? 'LEGACY' : totalApplicableLines === 0 ? 'NOT_APPLICABLE' : 'APPLICABLE',
-      finalizationStatus: finalizedCount > 0 ? 'FINALIZED' : coveredCount > 0 ? 'VERIFIED_DRAFT' : 'NOT_FINALIZED',
+      finalizationStatus: finalizedPhotoCount > 0 ? 'FINALIZED' : coveredCount > 0 ? 'VERIFIED_DRAFT' : 'NOT_FINALIZED',
       evidenceStatus,
       lastEvidenceActivityAt,
       exceptions,
@@ -474,6 +486,54 @@ export class AdminPickupEvidenceService {
       limit,
     };
   }
+  private buildApplicableEvidenceLines(pickup: PickupDocument) {
+    const draftLines = (pickup.purchaseDraftLines || []).filter((l) => !l.removedAt);
+    const finalizedItems = pickup.items || [];
+    if (finalizedItems.length > 0) {
+      return finalizedItems.map((it, idx) => {
+        const draft = draftLines.find((dl) => dl.lineItemId === it.lineItemId) || draftLines[idx];
+        const productId = it.productId ? String(it.productId) : (draft?.productId ? String(draft.productId) : null);
+        const isCustom = Boolean((it as { isCustom?: boolean }).isCustom ?? (draft as any)?.isCustom ?? !productId);
+        return {
+          lineItemId: (it as { lineItemId?: string }).lineItemId || draft?.lineItemId || `line-${idx}`,
+          productId,
+          isCustom,
+          categoryName: (it as { categoryName?: string }).categoryName ?? (draft as any)?.categoryName ?? (isCustom ? 'Others' : null),
+          productName: it.productName || 'Scrap Item',
+          unit: it.unit || 'KG',
+          netWeightGrams: it.netWeightGrams ?? 0,
+          pieceCount: it.pieceCount ?? 0,
+          pieceIds: it.pieceIds?.length ? it.pieceIds : (draft?.pieceIds ?? []),
+          ratePerKgSnapshot: it.ratePerKgSnapshot ?? 0,
+          appliedUnitRatePaise: it.appliedUnitRatePaise ?? 0,
+          amount: it.amount ?? 0,
+          finalized: true,
+        };
+      });
+    }
+    return draftLines.map((dl) => {
+      const productId = dl.productId ? String(dl.productId) : null;
+      const isCustom = Boolean((dl as any).isCustom ?? !productId);
+      const measurementType = (dl as any).measurementType || 'KG';
+      const quantity = typeof (dl as any).quantity === 'number' ? (dl as any).quantity : 0;
+      return {
+        lineItemId: dl.lineItemId,
+        productId,
+        isCustom,
+        categoryName: (dl as any).categoryName ?? (isCustom ? 'Others' : null),
+        productName: (dl as any).productName || 'Draft Purchase Line',
+        unit: measurementType,
+        netWeightGrams: measurementType === 'KG' ? Math.round(quantity * 1000) : 0,
+        pieceCount: measurementType === 'PIECE' ? quantity : 0,
+        pieceIds: dl.pieceIds ?? [],
+        ratePerKgSnapshot: measurementType === 'KG' ? ((dl as any).manualRatePaise ?? 0) : 0,
+        appliedUnitRatePaise: (dl as any).manualRatePaise ?? 0,
+        amount: (dl as any).amountPaise ?? 0,
+        finalized: false,
+      };
+    });
+  }
+
   async getPickupEvidenceSummary(pickupId: string, actor: CurrentUserPayload) {
     const pickup = await this.assertPickupAccess(pickupId, actor);
     const [customerPhotos, employeeEvidence, reviews] = await Promise.all([
@@ -547,35 +607,8 @@ export class AdminPickupEvidenceService {
   async getEmployeeLineEvidence(pickupId: string, actor: CurrentUserPayload) {
     const pickup = await this.assertPickupAccess(pickupId, actor);
     const evidence = await this.employeeEvidenceModel.find({ pickupId: String(pickup._id) }).sort({ createdAtServer: 1 });
-    const draftLines = (pickup.purchaseDraftLines || []).filter((l) => !l.removedAt);
-    const finalizedItems = pickup.items || [];
 
-    const lines = (finalizedItems.length > 0
-      ? finalizedItems.map((it, idx) => ({
-          lineItemId: (it as { lineItemId?: string }).lineItemId || draftLines[idx]?.lineItemId || `line-${idx}`,
-          productId: String(it.productId || draftLines[idx]?.productId || ''),
-          productName: it.productName || 'Scrap Item',
-          unit: it.unit || 'KG',
-          netWeightGrams: it.netWeightGrams ?? 0,
-          pieceCount: it.pieceCount ?? 0,
-          ratePerKgSnapshot: it.ratePerKgSnapshot ?? 0,
-          appliedUnitRatePaise: it.appliedUnitRatePaise ?? 0,
-          amount: it.amount ?? 0,
-          finalized: true,
-        }))
-      : draftLines.map((dl) => ({
-          lineItemId: dl.lineItemId,
-          productId: String(dl.productId),
-          productName: 'Draft Purchase Line',
-          unit: 'KG',
-          netWeightGrams: 0,
-          pieceCount: 0,
-          ratePerKgSnapshot: 0,
-          appliedUnitRatePaise: 0,
-          amount: 0,
-          finalized: false,
-        }))
-    ).map((line) => {
+    const lines = this.buildApplicableEvidenceLines(pickup).map((line) => {
       const lineEvs = evidence.filter((e) => e.lineItemId === line.lineItemId);
       const active = lineEvs.find((e) => e.status === 'FINALIZED' || e.status === 'VERIFIED')
         || lineEvs.find((e) => e.status === 'PENDING' || e.status === 'UPLOADED')
@@ -583,6 +616,13 @@ export class AdminPickupEvidenceService {
         || null;
       return {
         ...line,
+        pieceEvidence: line.pieceIds.map((pieceId, index) => {
+          const photo = lineEvs.find((entry) => entry.pieceId === pieceId && (entry.status === 'FINALIZED' || entry.status === 'VERIFIED'));
+          return { pieceId, pieceNumber: index + 1, evidenceId: photo?.evidenceId ?? null,
+            status: photo?.status ?? 'MISSING', capturingEmployeeId: photo ? String(photo.employeeId) : null,
+            verifiedAt: photo?.verifiedAtServer ?? null,
+            mediaPath: photo ? `/admin/pickups/${String(pickup._id)}/evidence/${photo.evidenceId}/media` : null };
+        }),
         evidenceState: active ? active.status : 'MISSING',
         activeEvidence: active
           ? {
@@ -605,6 +645,7 @@ export class AdminPickupEvidenceService {
           : null,
         history: lineEvs.map((e) => ({
           evidenceId: e.evidenceId,
+          pieceId: e.pieceId ?? null,
           status: e.status,
           capturingEmployeeId: String(e.employeeId),
           createdAt: e.createdAtServer,

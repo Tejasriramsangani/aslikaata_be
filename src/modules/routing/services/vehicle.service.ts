@@ -130,9 +130,7 @@ export class VehicleService implements OnModuleInit {
       throw new ConflictException(`Vehicle with registration ${reg} already exists`);
     }
 
-    const division = data.divisionId
-      ? await this.divisionModel.findOne({ _id: data.divisionId, isActive: true })
-      : (await this.divisionModel.findOne({ isActive: true, isDefault: true })) ?? (await this.divisionModel.findOne({ isActive: true }).sort({ name: 1 }));
+    const division = await this.divisionModel.findOne({ code: 'VJA_C', isActive: true });
     if (!division) throw new NotFoundException('No active Service Location is available for this vehicle.');
 
     return this.vehicleModel.create({
@@ -160,7 +158,7 @@ export class VehicleService implements OnModuleInit {
       data.registrationNumber = data.registrationNumber.toUpperCase().trim();
     }
     if (data.divisionId) {
-      const division = await this.divisionModel.findOne({ _id: data.divisionId, isActive: true });
+      const division = await this.divisionModel.findOne({ code: 'VJA_C', isActive: true });
       if (!division) throw new NotFoundException('The selected Service Location is not active.');
       data.assignedDivision = division.name;
     }

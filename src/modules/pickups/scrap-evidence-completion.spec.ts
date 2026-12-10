@@ -237,11 +237,12 @@ describe('SE-1.3 server-side evidence upload verification', () => {
     expect(f.row.status).not.toBe('VERIFIED');
   });
 
-  it('bounds recovery cycles, makes recovery idempotent and refuses finalized records', async () => {
+  it('bounds recovery cycles and lets an active revision remove a finalized photo without deleting its asset', async () => {
     const f = fixture({ evidenceStatus: 'FAILED', evidenceOverrides: { recoveryCount: MAX_PURCHASE_EVIDENCE_MB } });
     await expect(f.service.recoverUploadAuthorization({ pickupId: ids.pickup, lineItemId: ids.line, evidenceId: ids.evidence, employeeId: ids.user })).rejects.toBeInstanceOf(ConflictException);
     const finalized = fixture({ evidenceStatus: 'FINALIZED' });
-    await expect(finalized.service.removeEvidence({ pickupId: ids.pickup, lineItemId: ids.line, evidenceId: ids.evidence, employeeId: ids.user })).rejects.toBeInstanceOf(ConflictException);
+    await expect(finalized.service.removeEvidence({ pickupId: ids.pickup, lineItemId: ids.line, evidenceId: ids.evidence, employeeId: ids.user })).resolves.toMatchObject({ status: 'REMOVED', cleanupStatus: 'COMPLETE' });
+    expect(provider.deleteAsset).not.toHaveBeenCalled();
   });
 
   it('issues one server-generated replacement authorization for a failed upload and reuses it on retry', async () => {
@@ -255,7 +256,7 @@ describe('SE-1.3 server-side evidence upload verification', () => {
 
   it('protects valid and finalized evidence from orphan cleanup', async () => {
     const f = fixture({ evidenceStatus: 'FINALIZED' });
-    await expect(f.service.removeEvidence({ pickupId: ids.pickup, lineItemId: ids.line, evidenceId: ids.evidence, employeeId: ids.user })).rejects.toBeInstanceOf(ConflictException);
+    await expect(f.service.removeEvidence({ pickupId: ids.pickup, lineItemId: ids.line, evidenceId: ids.evidence, employeeId: ids.user })).resolves.toMatchObject({ status: 'REMOVED', cleanupStatus: 'COMPLETE' });
     expect(provider.deleteAsset).not.toHaveBeenCalled();
   });
 

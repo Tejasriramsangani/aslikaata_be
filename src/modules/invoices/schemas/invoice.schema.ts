@@ -10,8 +10,8 @@ export enum InvoiceType {
 
 @Schema({ _id: false })
 export class InvoiceLineItem {
-  @Prop({ type: String, required: true })
-  productId: string;
+  @Prop({ type: String, required: false, default: null })
+  productId?: string | null;
 
   @Prop({ type: String, required: true })
   productName: string;
@@ -76,6 +76,9 @@ export class Invoice {
 
   @Prop({ type: Number, required: true, min: 0 })
   netWeightGrams: number;
+
+  @Prop({ type: Number, required: true, min: 0, default: 0 })
+  totalPieceCount: number;
 
   /**
    * Total invoice/receipt value in integer paise.

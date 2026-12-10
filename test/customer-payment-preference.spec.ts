@@ -26,12 +26,19 @@ describe('Customer payment preference', () => {
     expect(profileModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it('persists the UPI preference and clears UPI ID for donation or cash', async () => {
+  it('persists the UPI preference and clears UPI ID for cash', async () => {
     expect(await service.savePaymentPreference('customer-a', { method: 'UPI', upiId: ' name@upi ' })).toEqual({ method: 'UPI', upiId: 'name@upi' });
     expect(profileModel.findOneAndUpdate).toHaveBeenCalledWith({ userId: 'customer-a' },
       { $set: { preferredPaymentMethod: 'UPI', preferredUpiId: 'name@upi' } }, expect.objectContaining({ upsert: false }));
-    expect(await service.savePaymentPreference('customer-a', { method: 'DONATE' })).toEqual({ method: 'DONATE', upiId: null });
     expect(await service.savePaymentPreference('customer-a', { method: 'CASH' })).toEqual({ method: 'CASH', upiId: null });
+  });
+
+  it('rejects a new donation preference while retaining historical reads', async () => {
+    profile.preferredPaymentMethod = 'DONATE';
+    expect(await service.getPaymentPreference('customer-a')).toEqual({ method: 'DONATE', upiId: null });
+    profile.preferredPaymentMethod = 'CASH';
+    await expect(service.savePaymentPreference('customer-a', { method: 'DONATE' } as any)).rejects.toBeInstanceOf(BadRequestException);
+    expect(profileModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('does not create a new customer profile when none exists', async () => {

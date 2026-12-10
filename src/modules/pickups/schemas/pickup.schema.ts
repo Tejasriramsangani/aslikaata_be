@@ -220,6 +220,9 @@ export class PickupItemEvidence {
   evidenceId?: string;
 
   @Prop({ type: String, default: undefined })
+  pieceId?: string;
+
+  @Prop({ type: String, default: undefined })
   fileUrl?: string;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
@@ -245,14 +248,14 @@ export class PickupItem {
   @Prop({ type: String, default: undefined })
   lineItemId?: string;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true })
-  productId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: false, default: undefined })
+  productId?: string;
 
   @Prop({ type: String, required: true })
   productName: string;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory', required: true })
-  categoryId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory', required: false, default: undefined })
+  categoryId?: string;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapSubcategory', default: null })
   subcategoryId?: string | null;
@@ -275,6 +278,10 @@ export class PickupItem {
   @Prop({ type: Number, default: 0, min: 0 })
   pieceCount?: number;
 
+  /** Stable server-owned identities for the pieces in this measured revision. */
+  @Prop({ type: [String], default: [] })
+  pieceIds?: string[];
+
   @Prop({ type: Number, default: null, min: 1 })
   appliedUnitRatePaise?: number | null;
 
@@ -290,8 +297,8 @@ export class PickupItem {
   @Prop({ type: String, default: null })
   wastageReason?: string | null;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapRate', required: true })
-  rateId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapRate', required: false, default: undefined })
+  rateId?: string;
 
   @Prop({ type: Number, required: true })
   ratePerKgSnapshot: number; // in integer paise
@@ -311,14 +318,39 @@ export class PickupDraftPurchaseLine {
   @Prop({ type: String, required: true, default: () => randomUUID() })
   lineItemId: string;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true })
-  productId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: false, default: null })
+  productId?: string | null;
+
+  @Prop({ type: Boolean, default: false })
+  isCustom?: boolean;
+
+  @Prop({ type: String, default: null })
+  categoryName?: string | null;
+
+  @Prop({ type: String, default: null })
+  productName?: string | null;
+
+  @Prop({ type: String, enum: ['KG', 'PIECE'], default: null })
+  measurementType?: 'KG' | 'PIECE' | null;
+
+  @Prop({ type: Number, default: null })
+  quantity?: number | null;
+
+  @Prop({ type: Number, default: null })
+  manualRatePaise?: number | null;
+
+  @Prop({ type: Number, default: null })
+  amountPaise?: number | null;
 
   @Prop({ type: String, required: true })
   createdByEmployeeUserId: string;
 
   @Prop({ type: String, required: true })
   idempotencyKey: string;
+
+  /** Active piece slots survive review/edit cycles and photo replacement. */
+  @Prop({ type: [String], default: [] })
+  pieceIds?: string[];
 
   @Prop({ type: Boolean, required: true, default: false })
   customerRequested: boolean;
@@ -341,6 +373,9 @@ export class PickupTotals {
 
   @Prop({ type: Number, required: true, default: 0 })
   netWeightGrams: number;
+
+  @Prop({ type: Number, required: true, default: 0, min: 0 })
+  totalPieceCount: number;
 
   @Prop({ type: Number, required: true, default: 0 })
   totalAmount: number; // in integer paise
@@ -427,11 +462,14 @@ export class Pickup {
   @Prop({ type: TimeSlotSnapshotSchema, required: true })
   timeSlotSnapshot: TimeSlotSnapshot;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'WeightRange', required: true })
-  estimatedWeightRangeId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'WeightRange', default: null })
+  estimatedWeightRangeId?: string | null;
 
-  @Prop({ type: WeightRangeSnapshotSchema, required: true })
-  estimatedWeightSnapshot: WeightRangeSnapshot;
+  @Prop({ type: WeightRangeSnapshotSchema, default: null })
+  estimatedWeightSnapshot?: WeightRangeSnapshot | null;
+
+  @Prop({ type: Number, default: null, min: 1, max: 100000 })
+  estimatedPieceCount?: number | null;
 
   @Prop({ type: [{ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory' }], default: [] })
   categories: string[];
@@ -499,6 +537,10 @@ export class Pickup {
   @Prop({ type: [PickupItemSchema], default: [] })
   items: PickupItem[];
 
+  /** Review versions remain available after an employee opens a new editable revision. */
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  reviewSnapshots: Array<{ revisionVersion: number; summaryVersion: number; summaryHash: string | null; items: PickupItem[]; totals: PickupTotals; savedAt: Date }>;
+
   /** Draft lines are stored on the pickup so IDs survive app/backend restarts and retries. */
   @Prop({ type: [PickupDraftPurchaseLineSchema], default: [] })
   purchaseDraftLines: PickupDraftPurchaseLine[];
@@ -532,6 +574,42 @@ export class Pickup {
 
   createdAt?: Date;
   updatedAt?: Date;
+  @Prop({
+    type: {
+      startedAt: { type: Date, default: null },
+      expiresAt: { type: Date, default: null },
+      closedAt: { type: Date, default: null },
+      closureReason: { type: String, default: null },
+      revisionVersion: { type: Number, default: 1 },
+      extensions: {
+        type: [
+          {
+            extendedByAdminId: { type: String, required: true },
+            reason: { type: String, required: true },
+            previousExpiresAt: { type: Date, required: true },
+            newExpiresAt: { type: Date, required: true },
+            extendedAt: { type: Date, required: true },
+          },
+        ],
+        default: [],
+      },
+    },
+    default: null,
+  })
+  collectionSession?: {
+    startedAt?: Date | null;
+    expiresAt?: Date | null;
+    closedAt?: Date | null;
+    closureReason?: string | null;
+    revisionVersion?: number;
+    extensions?: Array<{
+      extendedByAdminId: string;
+      reason: string;
+      previousExpiresAt: Date;
+      newExpiresAt: Date;
+      extendedAt: Date;
+    }>;
+  } | null;
 }
 
 export const PickupSchema = SchemaFactory.createForClass(Pickup);

@@ -13,9 +13,9 @@ const DAY = 24 * HOUR;
 export const SESSION_ACTIVITY_MIN_WRITE_INTERVAL_MS = 5 * MINUTE;
 
 const POLICY_DEFAULTS: Record<IdentitySessionRole, SessionPolicy> = {
-  CUSTOMER: { inactivityMs: 30 * DAY, absoluteMs: 90 * DAY },
-  EMPLOYEE: { inactivityMs: 7 * DAY, absoluteMs: 30 * DAY },
-  ADMIN: { inactivityMs: 30 * MINUTE, absoluteMs: 12 * HOUR },
+  CUSTOMER: { inactivityMs: 90 * DAY, absoluteMs: 90 * DAY },
+  EMPLOYEE: { inactivityMs: 30 * DAY, absoluteMs: 30 * DAY },
+  ADMIN: { inactivityMs: 30 * DAY, absoluteMs: 30 * DAY },
 };
 
 const POLICY_SETTINGS: Record<IdentitySessionRole, [string, string, number, number]> = {

@@ -3,6 +3,7 @@ import {
   Optional,
   Get,
   Post,
+  Put,
   Patch,
   Delete,
   Body,
@@ -13,6 +14,7 @@ import {
   HttpCode,
   HttpStatus,
   BadRequestException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { DispatchPermission, ProductionDispatchPermission } from '../../common/security/dispatch-permission.js';
@@ -26,6 +28,7 @@ import {
   FailPickupDto,
   ReschedulePickupDto,
   UpdateCategoriesDto,
+  UpdateCustomerPaymentMethodDto,
   UnassignPickupDto,
   ReassignPickupDto,
 } from './dto/pickup.dto.js';
@@ -35,7 +38,9 @@ import {
   RecordItemsDto,
   ApproveSummaryDto,
   CreateDraftPurchaseLineDto,
+  CreateCustomPurchaseLineDto,
   PurchaseEvidenceUploadAuthorizationDto,
+  SetPurchaseLinePieceCountDto,
   CustomerPhotoUploadAuthorizationDto,
 } from './dto/field-ops.dto.js';
 import { PickupStatus } from './schemas/pickup-status.enum.js';
@@ -76,7 +81,7 @@ export class PickupsController {
     @Body() dto: AdminRequestPickupDto,
   ) {
     if (!dto.customerId) throw new BadRequestException('Select a valid customer.');
-    return this.pickupsService.requestPickup(dto.customerId, dto, { userId: admin.userId, role: UserRole.ADMIN, name: admin.staffRole ? `Admin pickup request (${admin.staffRole})` : 'Admin pickup request' });
+    throw new ServiceUnavailableException('On-behalf pickup booking is unavailable until customer location verification is approved.');
   }
 
   @Roles(UserRole.CUSTOMER)
@@ -114,7 +119,7 @@ export class PickupsController {
   async updateCustomerPaymentMethod(
     @CurrentUser() user: CurrentUserPayload,
     @Param('id') pickupId: string,
-    @Body() body: { settlementPreference: 'CASH' | 'UPI' | 'DONATE'; upiId?: string; donationRecipientId?: string },
+    @Body() body: UpdateCustomerPaymentMethodDto,
   ) {
     return this.pickupsService.updateCustomerPaymentMethod(pickupId, user.userId, body);
   }
@@ -137,7 +142,12 @@ export class PickupsController {
     return this.pickupsService.generateQrToken(pickupId, user.userId);
   }
 
-  @Roles(UserRole.CUSTOMER)
+  @Post('employee/pickups/:id/reopen-for-editing')
+  @Roles(UserRole.EMPLOYEE)
+  async reopenForEditing(@CurrentUser() user: CurrentUserPayload, @Param('id') pickupId: string) {
+    return this.pickupsService.reopenForEditing(user.userId, pickupId);
+  }
+
   @Get('customer/pickups/:id/summary')
   async getSummary(
     @CurrentUser() user: CurrentUserPayload,
@@ -308,6 +318,23 @@ export class PickupsController {
   }
 
   @Roles(UserRole.EMPLOYEE)
+  @Post('employee/pickups/:id/purchase-lines/custom')
+  async createCustomPurchaseLine(@CurrentUser() user: CurrentUserPayload, @Param('id') pickupId: string, @Body() dto: CreateCustomPurchaseLineDto) {
+    return this.pickupsService.createCustomPurchaseLine(pickupId, user.userId, dto);
+  }
+
+  @Roles(UserRole.EMPLOYEE)
+  @Patch('employee/pickups/:id/purchase-lines/custom/:lineItemId')
+  async updateCustomPurchaseLine(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') pickupId: string,
+    @Param('lineItemId') lineItemId: string,
+    @Body() dto: Partial<CreateCustomPurchaseLineDto>,
+  ) {
+    return this.pickupsService.updateCustomPurchaseLine(pickupId, user.userId, lineItemId, dto);
+  }
+
+  @Roles(UserRole.EMPLOYEE)
   @Post('employee/pickups/:id/purchase-lines/batch')
   async createDraftPurchaseLinesBatch(
     @CurrentUser() user: CurrentUserPayload,
@@ -324,11 +351,19 @@ export class PickupsController {
   }
 
   @Roles(UserRole.EMPLOYEE)
+  @Put('employee/pickups/:id/purchase-lines/:lineItemId/pieces')
+  async setPurchaseLinePieces(@CurrentUser() user: CurrentUserPayload, @Param('id') pickupId: string,
+    @Param('lineItemId') lineItemId: string, @Body() dto: SetPurchaseLinePieceCountDto) {
+    return this.pickupsService.setPurchaseLinePieceCount(pickupId, user.userId, lineItemId, dto.pieceCount);
+  }
+
+  @Roles(UserRole.EMPLOYEE)
   @Post('employee/pickups/:id/purchase-lines/:lineItemId/evidence/upload-authorization')
   async authorizePurchaseEvidenceUpload(@CurrentUser() user: CurrentUserPayload, @Param('id') pickupId: string,
     @Param('lineItemId') lineItemId: string, @Body() dto: PurchaseEvidenceUploadAuthorizationDto) {
-    return this.scrapPhotoEvidenceService.authorizeUpload({ pickupId, lineItemId, productId: dto.productId,
-      employeeId: user.userId, idempotencyKey: dto.idempotencyKey });
+    return this.scrapPhotoEvidenceService.authorizeUpload({ pickupId, lineItemId, productId: dto.productId ?? '',
+      employeeId: user.userId, idempotencyKey: dto.idempotencyKey, replacesEvidenceId: dto.replacesEvidenceId,
+      pieceId: dto.pieceId });
   }
 
   @Roles(UserRole.EMPLOYEE)

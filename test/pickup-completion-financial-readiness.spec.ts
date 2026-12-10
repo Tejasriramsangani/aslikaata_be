@@ -75,6 +75,21 @@ describe('pickup completion financial readiness', () => {
     expect(JSON.stringify(response)).not.toContain('PICKUP_ACQUISITION_EXPENSE');
   });
 
+  it('revalidates the booked payment method and requires a real UPI ID before readiness', async () => {
+    const employeeProfileModel = { findOne: vi.fn(() => ({ select: () => chain({ _id: 'employee-1' }) })) };
+    const pickupModel = { findById: vi.fn(() => chain({
+      _id: 'pickup-1', status: PickupStatus.SUMMARY_READY,
+      assignment: { employeeProfileId: 'employee-1' }, settlementPreference: 'UPI', customerUpiId: null,
+    })) };
+    const service = Object.create(SettlementsService.prototype) as SettlementsService & Record<string, unknown>;
+    Object.assign(service, { employeeProfileModel, pickupModel, settlementModel: { findOne: vi.fn(() => chain(null)) } });
+
+    const staleMethod = await service.getPickupCompletionReadiness('pickup-1', 'user-1', SettlementType.CASH);
+    expect(staleMethod).toMatchObject({ ready: false, message: expect.stringContaining('payment method changed') });
+    const missingUpi = await service.getPickupCompletionReadiness('pickup-1', 'user-1', SettlementType.UPI);
+    expect(missingUpi).toMatchObject({ ready: false, message: expect.stringContaining('UPI ID is missing or invalid') });
+  });
+
   it('rejects completion before OTP consumption when the Service Location account setup is incomplete', async () => {
     const service = Object.create(SettlementsService.prototype) as SettlementsService & Record<string, unknown>;
     const pickup = {

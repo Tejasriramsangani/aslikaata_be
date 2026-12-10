@@ -4,6 +4,7 @@ import { Model } from 'mongoose';
 import { CustomerProfile, CustomerProfileDocument } from './schemas/customer-profile.schema.js';
 import { Address, AddressDocument } from './schemas/address.schema.js';
 import { UpdateCustomerProfileDto, CreateAddressDto, UpdateAddressDto, SaveLocationDto, SavePaymentPreferenceDto } from './dto/customer.dto.js';
+import { signCatalogImageUpload, verifyCatalogImageUpload, type CatalogCloudinaryResponse } from '../../common/utils/cloudinary.util.js';
 
 /** A customer keeps up to this many saved addresses (Home, Work and one more). */
 export const MAX_SAVED_ADDRESSES = 3;
@@ -21,12 +22,39 @@ export class CustomersService {
     return this.profileModel.findOne({ userId });
   }
 
+  async authorizeProfilePhoto(userId: string) {
+    let profile = await this.profileModel.findOne({ userId }).select('_id');
+    if (!profile) {
+      profile = await this.profileModel.create({ userId, fullName: '' });
+    }
+    const signed = signCatalogImageUpload('CUSTOMER', String(profile._id));
+    if (!signed) throw new BadRequestException('Customer profile image storage is not configured.');
+    return signed;
+  }
+
+  async confirmProfilePhoto(userId: string, response: CatalogCloudinaryResponse) {
+    const profile = await this.profileModel.findOne({ userId });
+    if (!profile) throw new NotFoundException('Customer profile not found');
+    const verified = verifyCatalogImageUpload(response, 'CUSTOMER', String(profile._id));
+    if (!verified.valid) throw new BadRequestException(verified.reason);
+    const currentPublicId = profile.avatarAsset?.publicId;
+    if (currentPublicId === verified.asset.publicId) return profile;
+    const updated = await this.profileModel.findOneAndUpdate(
+      { _id: profile._id, 'avatarAsset.publicId': currentPublicId || null },
+      { $set: { avatarUrl: response.secureUrl, avatarAsset: verified.asset } },
+      { new: true, runValidators: true },
+    );
+    if (!updated) throw new BadRequestException('Profile photo changed during upload. Refresh and try again.');
+    return updated;
+  }
+
   async getPaymentPreference(userId: string) {
     const profile = await this.profileModel.findOne({ userId }).select('preferredPaymentMethod preferredUpiId').lean();
     return { method: profile?.preferredPaymentMethod || 'CASH', upiId: profile?.preferredUpiId || null };
   }
 
   async savePaymentPreference(userId: string, dto: SavePaymentPreferenceDto) {
+    if (!['CASH', 'UPI'].includes(dto.method)) throw new BadRequestException('Choose Cash or UPI as the payment preference.');
     const upiId = dto.method === 'UPI' ? dto.upiId?.trim() || '' : '';
     if (dto.method === 'UPI' && !/^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,64}$/.test(upiId)) {
       throw new BadRequestException('Please enter a valid UPI ID (for example: name@upi).');

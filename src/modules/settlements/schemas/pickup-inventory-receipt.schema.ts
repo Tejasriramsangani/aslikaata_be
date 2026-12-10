@@ -5,11 +5,11 @@ export type PickupInventoryReceiptDocument = HydratedDocument<PickupInventoryRec
 
 @Schema({ _id: false })
 export class PickupInventoryLine {
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: true }) productId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapProduct', required: false, default: null }) productId?: string | null;
   @Prop({ type: String, required: true }) productNameSnapshot: string;
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory', required: true }) categoryId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapCategory', required: false, default: null }) categoryId?: string | null;
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapSubcategory', default: null }) subcategoryId?: string | null;
-  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapRate', required: true }) rateId: string;
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'ScrapRate', required: false, default: null }) rateId?: string | null;
   @Prop({ type: String, enum: ['FIXED_PER_KG', 'FIXED_PER_PIECE', 'RANGE_PER_PIECE'], required: true }) pricingModel: string;
   @Prop({ type: String, enum: ['KG', 'PCS'], required: true }) unit: 'KG' | 'PCS';
   @Prop({ type: Number, required: true, min: 0 }) quantityGrams: number;

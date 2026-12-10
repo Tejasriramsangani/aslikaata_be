@@ -56,16 +56,25 @@ describe.skipIf(!enabled)('Persisted pickup lifecycle over actual HTTP APIs',()=
         await good('employeeUser',`/employee/pickups/${id}/start`,'POST',{});await step('start');
         const rates=await Promise.all(selectedItems.map((item:any)=>db.collection('scraprates').findOne({productId:new ObjectId(item.id),effectiveTo:null})));expect(rates.every(Boolean)).toBe(true);
         const batchLines=await good('employeeUser',`/employee/pickups/${id}/purchase-lines/batch`,'POST',{items:selectedItems.map((item:any,i:number)=>({productId:item.id,idempotencyKey:`life-line-${id}-${i}`}))});
-        const evidenceIds:string[]=[];
+        const evidenceIds:string[][]=[];
         for(let i=0;i<batchLines.items.length;i++){
           const line=batchLines.items[i];
-          const uploadAuth=await good('employeeUser',`/employee/pickups/${id}/purchase-lines/${line.lineItemId}/evidence/upload-authorization`,'POST',{productId:selectedItems[i].id,idempotencyKey:`life-ev-${id}-${i}`});
-          await good('employeeUser',`/employee/pickups/${id}/purchase-lines/${line.lineItemId}/evidence/${uploadAuth.evidenceId}/complete`,'POST',{});
-          evidenceIds.push(uploadAuth.evidenceId);
+          const isPiece=selectedItems[i].unit==='PCS';
+          const pieceCount=isPiece?(selectedItems[i].pieceCount??2):0;
+          const slots=isPiece?await good('employeeUser',`/employee/pickups/${id}/purchase-lines/${line.lineItemId}/pieces`,'PUT',{pieceCount}):null;
+          const lineEvidence:string[]=[];
+          for(let pieceIndex=0;pieceIndex<(isPiece?pieceCount:1);pieceIndex++){
+            const pieceId=isPiece?slots.pieceIds[pieceIndex]:undefined;
+            const uploadAuth=await good('employeeUser',`/employee/pickups/${id}/purchase-lines/${line.lineItemId}/evidence/upload-authorization`,'POST',
+              {productId:selectedItems[i].id,idempotencyKey:`life-ev-${id}-${i}-${pieceIndex}`,...(pieceId?{pieceId}:{})});
+            await good('employeeUser',`/employee/pickups/${id}/purchase-lines/${line.lineItemId}/evidence/${uploadAuth.evidenceId}/complete`,'POST',{});
+            lineEvidence.push(uploadAuth.evidenceId);
+          }
+          evidenceIds.push(lineEvidence);
         }
         const measurementItems=selectedItems.map((item:any,i:number)=>item.unit==='KG'
-          ? {lineItemId:batchLines.items[i].lineItemId,evidenceIds:[evidenceIds[i]],productId:item.id,grossWeightGrams:item.grossWeightGrams??10000,wastageGrams:item.wastageGrams??500,wastageReason:'Isolated test deduction'}
-          : {lineItemId:batchLines.items[i].lineItemId,evidenceIds:[evidenceIds[i]],productId:item.id,pieceCount:item.pieceCount??2,...(item.pricingModel==='RANGE_PER_PIECE'?{evaluatedRatePaise:item.evaluatedRatePaise,valuationReason:item.valuationReason??'Verified condition during isolated test'}:{})});
+          ? {lineItemId:batchLines.items[i].lineItemId,evidenceIds:evidenceIds[i],productId:item.id,grossWeightGrams:item.grossWeightGrams??10000,wastageGrams:item.wastageGrams??500,wastageReason:'Isolated test deduction'}
+          : {lineItemId:batchLines.items[i].lineItemId,evidenceIds:evidenceIds[i],productId:item.id,pieceCount:item.pieceCount??2,...(item.pricingModel==='RANGE_PER_PIECE'?{evaluatedRatePaise:item.evaluatedRatePaise,valuationReason:item.valuationReason??'Verified condition during isolated test'}:{})});
         expectedNetWeightGrams=selectedItems.reduce((sum:number,item:any)=>sum+(item.unit==='KG'?(item.grossWeightGrams??10000)-(item.wastageGrams??500):0),0);
         expectedPieces=selectedItems.reduce((sum:number,item:any)=>sum+(item.unit==='PCS'?(item.pieceCount??2):0),0);
         expectedLineAmounts=selectedItems.map((item:any,index:number)=>item.unit==='KG'
@@ -79,6 +88,10 @@ describe.skipIf(!enabled)('Persisted pickup lifecycle over actual HTTP APIs',()=
         for(let n=0;n<selectedItems.length;n++)if(selectedItems[n].unit==='PCS'&&selectedItems[n].pricingModel==='RANGE_PER_PIECE')expect({evaluatedBy:String(record.items[n].evaluatedBy),valuationReason:record.items[n].valuationReason}).toEqual({evaluatedBy:auth.ids.employeeUser,valuationReason:selectedItems[n].valuationReason??'Verified condition during isolated test'});
         await step('weighing');
         const summary=await good('customer',`/customer/pickups/${id}/summary`);
+        expect(summary.items.map((item:any)=>[item.unit,item.pieceCount,item.appliedUnitRatePaise,item.amountPaise])).toEqual([
+          ['KG',0,2500,23750],['PIECE',3,1750,5250],
+        ]);
+        expect(summary.totals).toMatchObject({totalPieceCount:3,totalAmountPaise:29000});
         const hash=summary.summaryHash||summary.confirmation?.summaryHash||record.confirmation.summaryHash;
         await good('customer',`/customer/pickups/${id}/approve`,'POST',{summaryHash:hash});await step('customer-confirmation');
         const closing=await good('customer',`/customer/pickups/${id}/closing-code`,'POST',{customerAcknowledged:true});
@@ -93,6 +106,10 @@ describe.skipIf(!enabled)('Persisted pickup lifecycle over actual HTTP APIs',()=
         expect(rate).toBeTruthy();
         const savedSettlement=await db.collection('settlements').findOne({pickupId:new ObjectId(id)}),invoice=await db.collection('invoices').findOne({pickupId:new ObjectId(id)});
         expect(savedSettlement!.amount).toBe(expectedAmount);expect(invoice!.totalAmount).toBe(expectedAmount);expect(String(invoice!.settlementDetails.settlementId)).toBe(String(savedSettlement!._id));
+        expect(invoice!.totalPieceCount).toBe(expectedPieces);
+        expect(invoice!.lineItems.map((item:any)=>[item.unit,item.pieceCount,item.appliedUnitRatePaise,item.amount])).toEqual([
+          ['KG',0,2500,23750],['PIECE',3,1750,5250],
+        ]);
         expect(await db.collection('invoices').countDocuments({pickupId:new ObjectId(id)})).toBe(1);
         const receipt=await db.collection('operations_pickup_receipts').findOne({pickupId:new ObjectId(id)});
         expect(receipt).toBeTruthy();

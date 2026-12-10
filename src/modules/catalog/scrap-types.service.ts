@@ -156,13 +156,23 @@ export class ScrapTypesService implements OnModuleInit {
       }
     }
 
-    if (prodIds.length > 0) {
-      const existingProds = await this.productModel
-        .find({ _id: { $in: prodIds }, archivedAt: null })
-        .select('_id')
+    const uniqueProdIds = Array.from(new Set(prodIds.map(String).filter(Boolean)));
+    if (uniqueProdIds.length > 0) {
+      const foundProds = await this.productModel
+        .find({ _id: { $in: uniqueProdIds } })
+        .select('_id name code archivedAt')
         .lean();
-      if (existingProds.length !== prodIds.length) {
-        throw new BadRequestException('One or more selected catalogue products are invalid or archived.');
+      const byId = new Map(foundProds.map((p) => [String(p._id), p]));
+      const missingIds = uniqueProdIds.filter((id) => !byId.has(id));
+      const archivedProds = uniqueProdIds
+        .map((id) => byId.get(id))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.archivedAt != null));
+      if (archivedProds.length > 0) {
+        const names = archivedProds.map((p) => p.name || p.code || String(p._id)).join(', ');
+        throw new BadRequestException(`Selected product(s) have been archived: ${names}. Remove them and try again.`);
+      }
+      if (missingIds.length > 0) {
+        throw new BadRequestException(`Selected product(s) no longer exist (${missingIds.join(', ')}). Refresh and try again.`);
       }
     }
 
@@ -183,7 +193,7 @@ export class ScrapTypesService implements OnModuleInit {
   private async resolveEnrichedList(docs: ScrapTypeDocument[]) {
     const [categories, products] = await Promise.all([
       this.categoryModel.find({ archivedAt: null }).select('_id name code iconUrl isActive').lean(),
-      this.productModel.find({ archivedAt: null }).select('_id name code categoryId imageUrl isActive').lean(),
+      this.productModel.find({ archivedAt: null }).select('_id name code categoryId imageUrl isActive pricingModel').lean(),
     ]);
 
     const catById = new Map(categories.map((c) => [c._id.toString(), c]));
@@ -208,7 +218,7 @@ export class ScrapTypesService implements OnModuleInit {
         .map((id) => prodById.get(id))
         .filter((p): p is NonNullable<typeof p> => Boolean(p));
 
-      const resolvedMap = new Map<string, { id: string; name: string; code: string; categoryId: string; isActive: boolean }>();
+      const resolvedMap = new Map<string, { id: string; name: string; code: string; categoryId: string; isActive: boolean; pricingModel: string }>();
       for (const cid of doc.mappedCategoryIds || []) {
         for (const p of activeProdsByCat.get(cid) || []) {
           resolvedMap.set(p._id.toString(), {
@@ -217,6 +227,7 @@ export class ScrapTypesService implements OnModuleInit {
             code: p.code,
             categoryId: p.categoryId?.toString() || '',
             isActive: Boolean(p.isActive),
+            pricingModel: p.pricingModel || 'FIXED_PER_KG',
           });
         }
       }
@@ -228,6 +239,7 @@ export class ScrapTypesService implements OnModuleInit {
           code: p.code,
           categoryId: p.categoryId?.toString() || '',
           isActive: Boolean(p.isActive),
+          pricingModel: p.pricingModel || 'FIXED_PER_KG',
         });
       }
 
@@ -495,16 +507,18 @@ export class ScrapTypesService implements OnModuleInit {
     const docs = await this.scrapTypeModel
       .find({ isActive: true, archivedAt: null })
       .sort({ displayOrder: 1, createdAt: 1 })
-      .select('_id code name imageUrl fallbackEmoji displayOrder')
+      .select('_id code name imageUrl fallbackEmoji displayOrder mappedCategoryIds mappedProductIds mappingMode')
       .lean();
 
-    return docs.map((doc) => ({
-      id: doc._id.toString(),
+    const enriched = await this.resolveEnrichedList(docs as any);
+    return enriched.map((doc) => ({
+      id: doc.id,
       code: doc.code,
       name: doc.name,
       imageUrl: doc.imageUrl ?? null,
       fallbackEmoji: doc.fallbackEmoji || '♻️',
       displayOrder: doc.displayOrder ?? 0,
+      resolvedProducts: doc.resolvedProducts.map((product: any) => ({ id: product.id, pricingModel: product.pricingModel })),
     }));
   }
 

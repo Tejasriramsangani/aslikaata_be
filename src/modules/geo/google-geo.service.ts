@@ -11,6 +11,7 @@ export interface ResolvedPlace {
   areaName: string;
   city: string;
   state: string;
+  country: string;
   pincode: string;
   formattedAddress: string;
 }
@@ -234,7 +235,6 @@ export class GoogleGeoService {
       'locality',
       'postal_town',
       'administrative_area_level_3',
-      'administrative_area_level_2',
     );
     const areaName =
       (preferPrecise
@@ -260,6 +260,7 @@ export class GoogleGeoService {
       areaName,
       city,
       state: field('administrative_area_level_1'),
+      country: field('country'),
       pincode: /^\d{6}$/.test(postal) ? postal : '',
       formattedAddress,
     };

@@ -67,7 +67,7 @@ export class OutboxService implements OnModuleDestroy {
    */
   @Interval(5000)
   async handleScheduledProcessing() {
-    if (this.shuttingDown || process.env.DISABLE_SCHEDULED_JOBS === 'true') return;
+    if (this.shuttingDown || process.env.DISABLE_SCHEDULED_JOBS === 'true' || process.env.DISABLE_OUTBOX_DISPATCH === 'true') return;
     if (this.isProcessing) return;
     this.isProcessing = true;
     try {
@@ -156,9 +156,23 @@ export class OutboxService implements OnModuleDestroy {
         await this.sendPlannedNotifications(eventType, payload);
         break;
 
+      case 'pickup.payment_details_changed': {
+        // Notify authorized rooms with an identifier only; clients refetch through
+        // their role-scoped pickup endpoint so no payment detail is broadcast broadly.
+        const update = { pickupId: payload.pickupId };
+        if (payload.customerId) await this.realtimeGateway.emitToUser(payload.customerId, eventType, update);
+        if (payload.employeeUserId) await this.realtimeGateway.emitToEmployee(payload.employeeUserId, eventType, update);
+        await this.realtimeGateway.emitToAdminDashboard(eventType, update);
+        break;
+      }
+
       case 'pickup.activity':
         if (payload.pickupId) await this.realtimeGateway.emitToPickup(payload.pickupId, 'pickup.activity', payload);
         await this.realtimeGateway.emitToAdminDashboard('pickup.activity', payload);
+        break;
+
+      case 'employee.duty_changed':
+        await this.realtimeGateway.emitToAdminDashboard(eventType, { employeeProfileId: payload.employeeProfileId });
         break;
 
       case 'summary.ready':
@@ -168,6 +182,7 @@ export class OutboxService implements OnModuleDestroy {
         if (payload.pickupId) {
           await this.realtimeGateway.emitToPickup(payload.pickupId, 'summary.ready', payload);
         }
+        await this.realtimeGateway.emitToAdminDashboard('summary.ready', { pickupId: payload.pickupId });
         await this.sendPlannedNotifications(eventType, payload);
         break;
 
@@ -176,6 +191,7 @@ export class OutboxService implements OnModuleDestroy {
         if (payload.pickupId) {
           await this.realtimeGateway.emitToPickup(payload.pickupId, eventType, payload);
         }
+        await this.realtimeGateway.emitToAdminDashboard(eventType, { pickupId: payload.pickupId });
         break;
 
       case 'pickup.completed':

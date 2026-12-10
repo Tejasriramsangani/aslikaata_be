@@ -204,11 +204,16 @@ export class AvailabilityService {
     };
   }
 
-  async getAvailability(addressId: string, weightRangeId: string): Promise<AvailabilityResponse> {
+  async getAvailability(addressId: string, weightRangeId?: string, estimatedPieceCount?: number): Promise<AvailabilityResponse> {
     const address = await this.addressModel.findById(addressId);
     if (!address) {
       throw new NotFoundException(`Address with ID ${addressId} not found`);
     }
+
+    if (!weightRangeId && Number.isSafeInteger(estimatedPieceCount) && estimatedPieceCount! > 0) {
+      return this.getWeeklyRouteDaysAvailability(address);
+    }
+    if (!weightRangeId) throw new BadRequestException('Provide a weight range or a positive piece estimate.');
 
     const weightRange = await this.weightRangeModel.findById(weightRangeId);
     if (!weightRange) {

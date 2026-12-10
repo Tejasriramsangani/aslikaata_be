@@ -78,6 +78,9 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
       expect(mockSocket.join).toHaveBeenCalledWith('employee:emp-user-123');
       expect(mockSocket.join).not.toHaveBeenCalledWith('user:emp-user-123');
       expect(mockSocket.join).not.toHaveBeenCalledWith('admin:queue');
+      expect(() => JSON.stringify(mockSocket.data)).not.toThrow();
+      expect(mockSocket.data.user).not.toHaveProperty('sessionExpiryTimer');
+      gateway.handleDisconnect(mockSocket);
     });
 
     it('Task 6.1.3: should join admin rooms for admin role', async () => {
@@ -275,6 +278,26 @@ describe('Phase 6: Real-Time Sockets, Outbox Worker & GPS Streaming', () => {
       expect(result).toEqual({ processed: 1, failed: 0 });
       expect(employeeSpy).toHaveBeenCalledWith('employee-user', 'employee.cash-custody-restriction-changed', event.payload);
       expect(adminSpy).toHaveBeenCalledWith('employee.cash-custody-restriction-changed', event.payload);
+      expect(event.status).toBe(OutboxStatus.PUBLISHED);
+    });
+
+    it('routes sanitized payment-detail changes to the customer, assigned employee, and Admin dashboard', async () => {
+      const event = {
+        _id: 'evt-payment-details', eventType: 'pickup.payment_details_changed',
+        payload: { pickupId: 'pickup-1', customerId: 'customer-1', employeeUserId: 'employee-1' },
+        status: OutboxStatus.PENDING, retryCount: 0, save: vi.fn().mockResolvedValue(true),
+      };
+      mockOutboxModel.find.mockReturnValue({ sort: vi.fn().mockReturnThis(), limit: vi.fn().mockResolvedValue([event]) });
+      const customerSpy = vi.spyOn(gateway, 'emitToUser');
+      const employeeSpy = vi.spyOn(gateway, 'emitToEmployee');
+      const adminSpy = vi.spyOn(gateway, 'emitToAdminDashboard');
+
+      const result = await outboxService.processPendingEvents();
+
+      expect(result).toEqual({ processed: 1, failed: 0 });
+      expect(customerSpy).toHaveBeenCalledWith('customer-1', 'pickup.payment_details_changed', { pickupId: 'pickup-1' });
+      expect(employeeSpy).toHaveBeenCalledWith('employee-1', 'pickup.payment_details_changed', { pickupId: 'pickup-1' });
+      expect(adminSpy).toHaveBeenCalledWith('pickup.payment_details_changed', { pickupId: 'pickup-1' });
       expect(event.status).toBe(OutboxStatus.PUBLISHED);
     });
 

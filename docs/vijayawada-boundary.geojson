@@ -1,0 +1,34 @@
+{
+  "type": "FeatureCollection",
+  "licence": "Data © OpenStreetMap contributors, ODbL 1.0. http://osm.org/copyright",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "place_id": 249530603,
+        "osm_type": "node",
+        "osm_id": 1880441437,
+        "place_rank": 16,
+        "category": "place",
+        "type": "city",
+        "importance": 0.5285884133840678,
+        "addresstype": "city",
+        "name": "Vijayawada",
+        "display_name": "Vijayawada, Vijayawada Urban Mandal, NTR District, Andhra Pradesh, 520001, India"
+      },
+      "bbox": [
+        80.4638204,
+        16.3591525,
+        80.7838204,
+        16.6791525
+      ],
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          80.6238204,
+          16.5191525
+        ]
+      }
+    }
+  ]
+}

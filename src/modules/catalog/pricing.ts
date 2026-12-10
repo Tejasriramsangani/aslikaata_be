@@ -16,7 +16,7 @@ export function priceItem(input: {
     if (!Number.isSafeInteger(amountPaise)) throw new Error('Calculated amount exceeds the supported range.');
     return { unit: 'KG', quantity: input.netWeightGrams!, unitRatePaise: input.ratePaise!, amountPaise };
   }
-  if (!Number.isSafeInteger(input.pieceCount) || input.pieceCount! <= 0 || input.netWeightGrams !== undefined) throw new Error('A positive piece count is required.');
+  if (!Number.isSafeInteger(input.pieceCount) || input.pieceCount! <= 0 || input.pieceCount! > 100_000 || input.netWeightGrams !== undefined) throw new Error('A positive piece count is required.');
   let unitRatePaise: number;
   if (input.model === 'FIXED_PER_PIECE') {
     if (!validMoney(input.ratePaise) || input.evaluatedRatePaise !== undefined) throw new Error('A fixed piece rate is required.');

@@ -29,6 +29,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       } else if (typeof res === 'object' && res !== null) {
         message = (res as any).message || exception.message;
         details = (res as any).errors || (res as any).details || null;
+        // Stable public error codes let booking show the correct serviceability sheet.
+        const publicCode = (res as any).code;
+        if (typeof publicCode === 'string' && /^(LOCATION_VERIFICATION_REQUIRED|LOCATION_VERIFICATION_EXPIRED|LOCATION_ACCURACY_INSUFFICIENT|PICKUP_ADDRESS_VERIFICATION_REQUIRED|CURRENT_LOCATION_OUTSIDE_SERVICE_AREA|PICKUP_ADDRESS_OUTSIDE_SERVICE_AREA)$/.test(publicCode)) {
+          details = { ...(details && !Array.isArray(details) ? details : {}), code: publicCode };
+        }
       }
     } else if (typeof exception === 'object' && exception !== null) {
       const err = exception as any;

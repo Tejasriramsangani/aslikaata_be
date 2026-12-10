@@ -19,7 +19,7 @@ describe('Phase 2 read-only foundation', () => {
     expect(work).not.toHaveBeenCalled();
   });
   it('accepts requests with omitted pickup size and valid sizes but rejects invalid sizes', async () => {
-    const dto = Object.assign(new RequestPickupDto(), { addressId: 'a', scheduledDate: '2026-12-01', timeSlotId: 'b', estimatedWeightRangeId: 'c', estimatedWeightRangeRevision: 1, categoryIds: ['d'], settlementPreference: 'CASH' });
+    const dto = Object.assign(new RequestPickupDto(), { addressId: 'a', scheduledDate: '2026-12-01', timeSlotId: 'b', estimatedWeightRangeId: '507f1f77bcf86cd799439011', estimatedWeightRangeRevision: 1, categoryIds: ['d'], settlementPreference: 'CASH' });
     expect(await validate(dto)).toHaveLength(0);
     dto.pickupSize = PickupSize.SMALL;
     expect(await validate(dto)).toHaveLength(0);

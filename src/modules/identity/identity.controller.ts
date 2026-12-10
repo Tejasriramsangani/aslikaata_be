@@ -10,7 +10,7 @@ import {
 import { IdentityService } from './identity.service.js';
 import { SendOtpDto } from './dto/send-otp.dto.js';
 import { VerifyOtpDto } from './dto/verify-otp.dto.js';
-import { AdminLoginDto, RefreshTokenDto } from './dto/admin-login.dto.js';
+import { AdminLoginDto, ChangeAdminPasswordDto, RefreshTokenDto } from './dto/admin-login.dto.js';
 import { JwtAuthGuard, Public } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { Roles, UserRole } from '../../common/decorators/roles.decorator.js';
@@ -82,5 +82,13 @@ export class IdentityController {
   @HttpCode(HttpStatus.OK)
   async reauthenticateAdmin(@CurrentUser() user: CurrentUserPayload, @Body() body: { password: string }) {
     return this.identityService.reauthenticateAdmin(user, body?.password);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @Post('admin/change-password')
+  @HttpCode(HttpStatus.OK)
+  async changeAdminPassword(@CurrentUser() user: CurrentUserPayload, @Body() dto: ChangeAdminPasswordDto) {
+    return this.identityService.changeAdminPassword(user, dto);
   }
 }

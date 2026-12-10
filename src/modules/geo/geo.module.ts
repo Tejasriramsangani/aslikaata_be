@@ -10,6 +10,6 @@ import { GoogleGeoService } from './google-geo.service.js';
     { provide: GeoService, useFactory: () => new GeoService() },
     { provide: GoogleGeoService, useFactory: () => new GoogleGeoService() },
   ],
-  exports: [GeoService],
+  exports: [GeoService, GoogleGeoService],
 })
 export class GeoModule {}

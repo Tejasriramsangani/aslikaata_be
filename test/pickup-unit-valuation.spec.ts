@@ -7,7 +7,7 @@ const prior = { NODE_ENV: process.env.NODE_ENV, E2E_BROWSER_TESTS: process.env.E
   CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET };
 afterEach(() => { for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
 const id = (n: number) => n.toString().padStart(24, '0');
-const draftLine = (line: number, productId = id(10 + line)) => ({ lineItemId: `server-line-${line}`, productId,
+const draftLine = (line: number, productId = id(10 + line), pieceIds: string[] = []) => ({ lineItemId: `server-line-${line}`, productId, pieceIds,
   createdByEmployeeUserId: id(9), idempotencyKey: `line-${line}`, customerRequested: true, createdAt: new Date(), removedAt: null });
 function harness() {
   const service: any = Object.create(PickupsService.prototype);
@@ -27,11 +27,15 @@ function harness() {
   service.employeeProfileModel = { findOne: async () => ({ _id: { toString: () => id(3) }, fullName: 'QA Employee' }) };
   service.pickupModel = { findById: () => Object.assign(Promise.resolve(pickup), { session: async () => pickup }) };
   service.catalogService = { listProducts: async () => products, getActiveRateForProduct: async (productId: string) => rates[Number(productId) - 11] };
-  service.scrapPhotoEvidence = { getVerifiedEvidenceForMeasurement: async ({ evidenceIds }: { evidenceIds: string[] }) => evidenceIds.map((evidenceId) => ({
-    evidenceId, uploadedBy: id(9), uploadedAt: new Date('2026-11-28T00:00:00Z'), verifiedAt: new Date('2026-11-28T00:01:00Z'),
+  const evidenceForLine = ({ lineItemId, evidenceIds }: { lineItemId: string; evidenceIds: string[] }) => {
+    const ids = pickup.purchaseDraftLines.find((line: any) => line.lineItemId === lineItemId)?.pieceIds || [];
+    return evidenceIds.map((evidenceId, index) => ({ evidenceId, pieceId: ids[index],
+    uploadedBy: id(9), uploadedAt: new Date('2026-11-28T00:00:00Z'), verifiedAt: new Date('2026-11-28T00:01:00Z'),
     verificationStatus: 'VERIFIED',
-  })), finalizeEvidenceForMeasurement: vi.fn(async ({ evidenceIds }: { evidenceIds: string[] }) => evidenceIds.map((evidenceId) => ({
-    evidenceId, uploadedBy: id(9), uploadedAt: new Date('2026-11-28T00:00:00Z'), verifiedAt: new Date('2026-11-28T00:01:00Z'),
+  }));
+  };
+  service.scrapPhotoEvidence = { getVerifiedEvidenceForMeasurement: evidenceForLine, finalizeEvidenceForMeasurement: vi.fn(async ({ lineItemId, evidenceIds }: { lineItemId: string; evidenceIds: string[] }) => evidenceForLine({ lineItemId, evidenceIds }).map((entry) => ({
+    ...entry,
     finalizedAt: new Date('2026-11-28T00:02:00Z'), verificationStatus: 'FINALIZED',
   }))) };
   service.stateMachine = { transition: vi.fn(async ({ toStatus }: { toStatus: PickupStatus }) => { pickup.status = toStatus; return pickup; }) };
@@ -50,14 +54,14 @@ describe('pickup unit valuation', () => {
   it('keeps mixed KG and piece quantities separate while summing paise', async () => {
     process.env.NODE_ENV = 'test'; process.env.E2E_BROWSER_TESTS = 'true'; process.env.E2E_ISOLATION_CONFIRMED = 'true'; process.env.ENABLE_UNIT_AWARE_PICKUP_SETTLEMENT = 'true';
     const { service, pickup } = harness();
-    pickup.purchaseDraftLines = [draftLine(1), draftLine(2), draftLine(3)];
+    pickup.purchaseDraftLines = [draftLine(1), draftLine(2, id(12), ['piece-2-a', 'piece-2-b', 'piece-2-c']), draftLine(3, id(13), ['piece-3-a', 'piece-3-b'])];
     await service.recordItems(id(1), id(9), { items: [
       withEvidence({ lineItemId: 'server-line-1', productId: id(11), grossWeightGrams: 12500, wastageGrams: 0 }),
-      withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 3 }),
-      withEvidence({ lineItemId: 'server-line-3', productId: id(13), pieceCount: 2, evaluatedRatePaise: 25000, valuationReason: 'Inspected and working' }),
+      { lineItemId: 'server-line-2', productId: id(12), pieceCount: 3, evidenceIds: ['ev-line-2-a', 'ev-line-2-b', 'ev-line-2-c'] },
+      { lineItemId: 'server-line-3', productId: id(13), pieceCount: 2, evaluatedRatePaise: 25000, valuationReason: 'Inspected and working', evidenceIds: ['ev-line-3-a', 'ev-line-3-b'] },
     ] });
     expect(pickup.items.map((item: any) => [item.unit, item.amount])).toEqual([['KG', 37500], ['PIECE', 75000], ['PIECE', 50000]]);
-    expect(pickup.totals).toMatchObject({ netWeightGrams: 12500, totalAmount: 162500 });
+    expect(pickup.totals).toMatchObject({ netWeightGrams: 12500, totalPieceCount: 5, totalAmount: 162500 });
     expect(pickup.items[2]).toMatchObject({ appliedUnitRatePaise: 25000, pieceCount: 2, evaluatedBy: id(9) });
     expect(pickup.items[0].purchaseEvidence[0]).toMatchObject({ evidenceId: evidenceByLine['server-line-1'], verificationStatus: 'FINALIZED',
       uploadedAt: new Date('2026-11-28T00:00:00Z'), verifiedAt: new Date('2026-11-28T00:01:00Z'), finalizedAt: new Date('2026-11-28T00:02:00Z') });
@@ -75,15 +79,16 @@ describe('pickup unit valuation', () => {
     expect(pickup.items.map((item: any) => item.purchaseEvidence[0].evidenceId)).toEqual([
       evidenceByLine['server-line-1'], evidenceByLine['server-line-2'],
     ]);
-    expect(pickup.totals).toMatchObject({ netWeightGrams: 5000, totalAmount: 15000 });
+    expect(pickup.totals).toMatchObject({ netWeightGrams: 5000, totalPieceCount: 0, totalAmount: 15000 });
   });
 
-  it('rejects out-of-range valuation and keeps piece execution closed outside isolated QA', async () => {
+  it('rejects piece valuations outside the published range while allowing operational piece valuation', async () => {
     const { service, pickup } = harness();
-    pickup.purchaseDraftLines = [draftLine(2)];
-    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 1 })] })).rejects.toThrow('unavailable');
-    process.env.NODE_ENV = 'test'; process.env.E2E_BROWSER_TESTS = 'true'; process.env.E2E_ISOLATION_CONFIRMED = 'true'; process.env.ENABLE_UNIT_AWARE_PICKUP_SETTLEMENT = 'true';
-    pickup.purchaseDraftLines = [draftLine(3)];
+    pickup.purchaseDraftLines = [draftLine(2, id(12), ['piece-2-a'])];
+    await service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 1 })] });
+    expect(pickup.items[0]).toMatchObject({ unit: 'PIECE', pieceCount: 1, amount: 25000 });
+    pickup.items = [];
+    pickup.purchaseDraftLines = [draftLine(3, id(13), ['piece-3-a', 'piece-3-b'])];
     await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-3', productId: id(13), pieceCount: 2, evaluatedRatePaise: 41000, valuationReason: 'Inspected' })] })).rejects.toThrow('published range');
   });
 
@@ -97,6 +102,20 @@ describe('pickup unit valuation', () => {
       .rejects.toThrow('weight for KG items');
     await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 2, evaluatedRatePaise: 25000 })] }))
       .rejects.toThrow('fixed piece rate');
+  });
+
+  it('rejects non-positive or fractional piece counts and requires server-owned photo evidence', async () => {
+    const { service, pickup } = harness();
+    pickup.purchaseDraftLines = [draftLine(2)];
+    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 1.5 })] }))
+      .rejects.toThrow('positive piece count');
+    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 0 })] }))
+      .rejects.toThrow('positive piece count');
+    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 100001 })] }))
+      .rejects.toThrow('positive piece count');
+    await expect(service.recordItems(id(1), id(9), { items: [{ lineItemId: 'server-line-2', productId: id(12), pieceCount: 2 }] }))
+      .rejects.toThrow('photo evidence');
+    expect(pickup.items).toHaveLength(0);
   });
 
   it('rejects an employee who is not assigned to the pickup', async () => {
@@ -134,7 +153,7 @@ describe('pickup unit valuation', () => {
     expect(pickup.items[0].lineItemId).toBe('server-line-1');
   });
 
-  it('makes identical finalization retries idempotent and rejects conflicting remeasurements and cross-product associations', async () => {
+  it('allows a new editable revision to change weight while rejecting cross-product associations', async () => {
     const { service, pickup } = harness();
     const input = () => ({ items: [withEvidence({ lineItemId: 'server-line-1', productId: id(11), grossWeightGrams: 2000 })] });
     await service.recordItems(id(1), id(9), input());
@@ -143,11 +162,12 @@ describe('pickup unit valuation', () => {
     const version = pickup.summaryVersion;
     await service.recordItems(id(1), id(9), input());
     expect(pickup.items[0]).toMatchObject({ lineItemId: firstLineId, grossWeightGrams: 2000 });
-    expect(pickup.summaryVersion).toBe(version);
-    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: firstLineId, productId: id(11), grossWeightGrams: 2500 })] }))
-      .rejects.toThrow(/already finalized/i);
+    expect(pickup.summaryVersion).toBe(version + 1);
+    pickup.status = PickupStatus.IN_PROGRESS;
+    await service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: firstLineId, productId: id(11), grossWeightGrams: 2500 })] });
+    expect(pickup.items[0]).toMatchObject({ grossWeightGrams: 2500, ratePerKgSnapshot: 3000, amount: 7500 });
     await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: firstLineId, productId: id(12), pieceCount: 1 })] }))
-      .rejects.toThrow(/already finalized/i);
+      .rejects.toThrow(/every active purchase line/i);
   });
 
   it('rejects final measurement against a removed draft line', async () => {
@@ -177,5 +197,14 @@ describe('pickup unit valuation', () => {
     service.catalogService.getActiveRateForProduct = async () => { throw new Error('No active rate'); };
     await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-1', productId: id(11), grossWeightGrams: 1000 })] }))
       .rejects.toThrow('No active rate');
+  });
+
+  it('does not finalize piece quantities without a published piece rate', async () => {
+    const { service, pickup } = harness();
+    pickup.purchaseDraftLines = [draftLine(2)];
+    service.catalogService.getActiveRateForProduct = async () => { throw new Error('No active rate'); };
+    await expect(service.recordItems(id(1), id(9), { items: [withEvidence({ lineItemId: 'server-line-2', productId: id(12), pieceCount: 2 })] }))
+      .rejects.toThrow('No active rate');
+    expect(pickup.items).toHaveLength(0);
   });
 });

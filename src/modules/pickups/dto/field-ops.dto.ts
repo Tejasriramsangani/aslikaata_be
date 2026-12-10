@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsIn,
   ArrayMaxSize,
   IsInt,
   IsMongoId,
@@ -36,9 +37,9 @@ export class ItemMeasurementInput {
   @MaxLength(80)
   lineItemId: string;
 
-  @IsNotEmpty()
+  @IsOptional()
   @IsMongoId()
-  productId: string;
+  productId?: string;
 
   /**
    * Gross scale weight in integer grams (e.g. 5200 for 5.2 kg).
@@ -59,7 +60,7 @@ export class ItemMeasurementInput {
   @Max(2_000_000_000, { message: 'wastageGrams exceeds the supported limit' })
   wastageGrams?: number;
 
-  @IsOptional() @IsInt() @Min(1) @Max(1_000_000)
+  @IsOptional() @IsInt() @Min(1) @Max(100_000)
   pieceCount?: number;
 
   @IsOptional() @IsInt() @Min(1) @Max(100_000_000)
@@ -87,9 +88,9 @@ export class ItemMeasurementInput {
 }
 
 export class CreateDraftPurchaseLineDto {
-  @IsNotEmpty()
+  @IsOptional()
   @IsMongoId()
-  productId: string;
+  productId?: string;
 
   /** Client-generated only for retry correlation; it does not determine the server line ID. */
   @IsNotEmpty()
@@ -98,12 +99,49 @@ export class CreateDraftPurchaseLineDto {
   idempotencyKey: string;
 }
 
+export class CreateCustomPurchaseLineDto {
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(120)
+  productName: string;
+
+  @IsNotEmpty()
+  @IsIn(['KG', 'PIECE'])
+  measurementType: 'KG' | 'PIECE';
+
+  @IsNumber()
+  @Min(0.01)
+  @Max(100000)
+  quantity: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(10000000)
+  manualRatePaise: number;
+
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(160)
+  idempotencyKey: string;
+}
+
 export class PurchaseEvidenceUploadAuthorizationDto {
-  @IsNotEmpty() @IsMongoId()
-  productId: string;
+  @IsOptional() @IsMongoId()
+  productId?: string;
 
   @IsNotEmpty() @IsString() @MaxLength(160)
   idempotencyKey: string;
+
+  @IsOptional() @IsUUID('4')
+  replacesEvidenceId?: string;
+
+  @IsOptional() @IsUUID('4')
+  pieceId?: string;
+}
+
+export class SetPurchaseLinePieceCountDto {
+  @IsInt() @Min(0) @Max(100_000)
+  pieceCount: number;
 }
 
 export class RecordItemsDto {

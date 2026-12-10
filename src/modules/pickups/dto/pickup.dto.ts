@@ -11,7 +11,12 @@ import {
   Matches,
   IsInt,
   Min,
+  Max,
+  IsNumber,
+  IsDateString,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { SettlementPreference } from '../schemas/pickup-status.enum.js';
 
 export class UnassignPickupDto {
@@ -47,7 +52,27 @@ export enum PickupSize {
   LARGE = 'LARGE',
 }
 
+export class DeviceLocationDto {
+  @IsNotEmpty()
+  @IsNumber()
+  lat: number;
+
+  @IsNotEmpty()
+  @IsNumber()
+  lng: number;
+
+  @IsNumber()
+  accuracyMeters?: number;
+
+  @IsDateString()
+  capturedAt?: string;
+}
+
 export class RequestPickupDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DeviceLocationDto)
+  deviceLocation?: DeviceLocationDto;
   @IsOptional()
   @IsEnum(PickupSize)
   pickupSize?: PickupSize;
@@ -64,14 +89,21 @@ export class RequestPickupDto {
   @IsString()
   timeSlotId: string;
 
-  @IsNotEmpty()
-  @IsString()
-  estimatedWeightRangeId: string;
+  @IsOptional()
+  @IsMongoId()
+  estimatedWeightRangeId?: string;
 
-  @IsNotEmpty()
+  @IsOptional()
   @IsInt()
   @Min(1)
-  estimatedWeightRangeRevision: number;
+  estimatedWeightRangeRevision?: number;
+
+  /** Required when the selected scrap type mappings contain only piece-priced products. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  estimatedPieceCount?: number;
 
   @IsOptional()
   @IsArray()
@@ -92,7 +124,7 @@ export class RequestPickupDto {
   productIds?: string[];
 
   @IsNotEmpty()
-  @IsEnum(SettlementPreference)
+  @IsIn([SettlementPreference.CASH, SettlementPreference.UPI])
   settlementPreference: SettlementPreference;
 
   @IsOptional()
@@ -122,6 +154,17 @@ export class RequestPickupDto {
   @ArrayMaxSize(3)
   @IsString({ each: true })
   photoUrls?: string[];
+}
+
+export class UpdateCustomerPaymentMethodDto {
+  @IsNotEmpty()
+  @IsIn([SettlementPreference.CASH, SettlementPreference.UPI])
+  settlementPreference: SettlementPreference;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,64}$/, { message: 'A valid UPI ID is required for UPI payment' })
+  upiId?: string;
 }
 
 export class AdminRequestPickupDto extends RequestPickupDto {

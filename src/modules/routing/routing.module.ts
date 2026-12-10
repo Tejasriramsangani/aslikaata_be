@@ -13,6 +13,7 @@ import { AppSettingsService } from './services/app-settings.service.js';
 import { OrderClassificationService } from './services/order-classification.service.js';
 import { DivisionService } from './services/division.service.js';
 import { VehicleService } from './services/vehicle.service.js';
+import { CanonicalLocationService } from './services/canonical-location.service.js';
 import { RouteScheduleService } from './services/route-schedule.service.js';
 import { HolidayService } from './services/holiday.service.js';
 import { RouteRunsService } from './services/route-runs.service.js';
@@ -74,6 +75,7 @@ import { forwardRef } from '@nestjs/common';
     OrderClassificationService,
     DivisionService,
     VehicleService,
+    CanonicalLocationService,
     RouteScheduleService,
     HolidayService,
     RouteRunsService,
@@ -85,6 +87,7 @@ import { forwardRef } from '@nestjs/common';
     OrderClassificationService,
     DivisionService,
     VehicleService,
+    CanonicalLocationService,
     RouteScheduleService,
     HolidayService,
     RouteRunsService,

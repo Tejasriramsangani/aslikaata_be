@@ -36,7 +36,6 @@ export interface AuthenticatedSocket extends Socket {
       email?: string;
       roles: string[];
       sessionId?: string;
-      sessionExpiryTimer?: ReturnType<typeof setTimeout>;
     };
   };
 }
@@ -58,6 +57,9 @@ export class RealtimeGateway
   private redisPublisher: Redis | null = null;
   private redisSubscriber: Redis | null = null;
   private redisShuttingDown = false;
+  // Socket.IO adapters serialize socket.data during cross-node fetchSockets().
+  // Keep Node timer handles out of that payload because Timeout is circular.
+  private readonly sessionExpiryTimers = new WeakMap<Socket, NodeJS.Timeout>();
 
   constructor(
     private readonly jwtService: JwtService,
@@ -292,11 +294,12 @@ export class RealtimeGateway
       const tokenExpiry = decoded.exp! * 1000;
       const disconnectAt = Math.min(tokenExpiry, identity.sessionExpiresAt);
       const delay = Math.max(0, disconnectAt - Date.now());
-      client.data.user.sessionExpiryTimer = setTimeout(() => {
+      const sessionExpiryTimer = setTimeout(() => {
         client.emit('session.expired', { message: 'Session expired. Sign in again to continue.' });
         client.disconnect(true);
       }, delay);
-      (client.data.user.sessionExpiryTimer as NodeJS.Timeout).unref?.();
+      sessionExpiryTimer.unref?.();
+      this.sessionExpiryTimers.set(client, sessionExpiryTimer);
 
       const { userId, roles } = client.data.user;
 
@@ -325,7 +328,11 @@ export class RealtimeGateway
   }
 
   handleDisconnect(client: AuthenticatedSocket) {
-    if (client.data.user?.sessionExpiryTimer) clearTimeout(client.data.user.sessionExpiryTimer);
+    const sessionExpiryTimer = this.sessionExpiryTimers.get(client);
+    if (sessionExpiryTimer) {
+      clearTimeout(sessionExpiryTimer);
+      this.sessionExpiryTimers.delete(client);
+    }
     this.logger.log(`Socket disconnected: ${client.id}`);
   }
 

@@ -278,6 +278,14 @@ export class SettlementsService {
     if (!COMPLETABLE_STATUSES.includes(pickup.status)) {
       throw new BadRequestException('The pickup is not ready for completion.');
     }
+    const bookedMethod = pickup.settlementPreference || SettlementType.CASH;
+    if (String(paymentType) !== String(bookedMethod)) {
+      return { ready: false, message: 'The customer payment method changed. Refresh this pickup before continuing.' };
+    }
+    const automatedUpi = String(bookedMethod) === SettlementType.UPI && !pickup.customerUpiId && this.paymentAuthorization?.enabled();
+    if (String(bookedMethod) === SettlementType.UPI && !automatedUpi && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,64}$/.test(pickup.customerUpiId || '')) {
+      return { ready: false, message: 'The customer UPI ID is missing or invalid. Ask the customer to update it before payment.' };
+    }
     const existingSettlement = await this.settlementModel.findOne({ pickupId: String(pickup._id) }).lean().exec();
     if (this.paymentAuthorization?.enabled() && paymentType === SettlementType.CASH) {
       if (existingSettlement) return { ready: false, message: 'An earlier settlement requires administrator review before this authorization can continue.' };
@@ -516,6 +524,9 @@ export class SettlementsService {
     if (opts.customerAcknowledged !== true) throw new BadRequestException('Review and acknowledge the final summary before requesting a completion code.');
     const selectedMethod = pickup.settlementPreference || 'CASH';
     const automatedUpi = selectedMethod === 'UPI' && !pickup.customerUpiId && this.paymentAuthorization?.enabled();
+    if (String(selectedMethod) === SettlementType.UPI && !automatedUpi && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,64}$/.test(pickup.customerUpiId || '')) {
+      throw new BadRequestException('A valid customer UPI ID is required before issuing a UPI completion code.');
+    }
     if (selectedMethod === 'UPI' && !pickup.customerUpiId && !automatedUpi) throw new BadRequestException('A UPI ID is required for manual UPI payment.');
     if (selectedMethod === 'DONATE') {
       if (!pickup.donationRecipientId || !await this.donationRecipientModel.exists({ _id: pickup.donationRecipientId, isActive: true })) {
@@ -763,7 +774,34 @@ export class SettlementsService {
         this.settlementModel.findOne({ pickupId: String(pickup._id) }).exec(),
       ]);
       if (!invoice || !settlement) throw new ConflictException('Completed pickup financial records are incomplete; administrator review is required.');
+      if (settlement.type === SettlementType.UPI && dto.upiReference !== undefined) {
+        const incomingRef = dto.upiReference.trim();
+        if (incomingRef && settlement.upiReference && incomingRef !== settlement.upiReference) {
+          throw new ConflictException('Conflicting UPI transaction reference cannot be applied after pickup completion.');
+        }
+      }
       return { pickup, invoice };
+    }
+
+    const authoritativeMethod = String(pickup.settlementPreference || dto.paymentType || SettlementType.CASH);
+    let validatedUpiReference: string | undefined;
+    const automatedUpi = authoritativeMethod === SettlementType.UPI && !pickup.customerUpiId && this.paymentAuthorization?.enabled();
+    if (authoritativeMethod === SettlementType.UPI && !automatedUpi) {
+      const trimmedRef = typeof dto.upiReference === 'string' ? dto.upiReference.trim() : '';
+      if (!trimmedRef) {
+        throw new BadRequestException('A valid UPI transaction reference is required for UPI pickup completion.');
+      }
+      if (!/^[A-Za-z0-9._-]{8,64}$/.test(trimmedRef)) {
+        throw new BadRequestException('UPI transaction reference must be 8 to 64 characters (letters, digits, ., _, -).');
+      }
+      const duplicateRef = await this.settlementModel.findOne({
+        upiReference: trimmedRef,
+        pickupId: { $ne: String(pickup._id) },
+      }).select('_id pickupId').lean();
+      if (duplicateRef) {
+        throw new ConflictException('This UPI transaction reference is already recorded for another pickup.');
+      }
+      validatedUpiReference = trimmedRef;
     }
 
     // The customer's code is also their confirmation of the weighing summary, so completion works straight
@@ -916,6 +954,10 @@ export class SettlementsService {
         throw new BadRequestException('The completion code has changed, expired or already been used. Ask the customer to refresh it.');
       }
       const selectedMethod = String(validPickup.settlementPreference || SettlementType.CASH);
+      const automatedUpi = selectedMethod === SettlementType.UPI && !validPickup.customerUpiId && this.paymentAuthorization?.enabled();
+      if (selectedMethod === SettlementType.UPI && !automatedUpi && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,64}$/.test(validPickup.customerUpiId || '')) {
+        throw new ConflictException('The customer UPI ID is missing or invalid. Ask the customer to update payment details and request a new completion code.');
+      }
       if (transactionChallenge.amountPaise !== validPickup.totals.totalAmount
         || transactionChallenge.settlementMethod !== selectedMethod
         || !transactionChallenge.customerAcknowledgedAt
@@ -1027,7 +1069,7 @@ export class SettlementsService {
           {
             type: authorization?.method === 'BANK_TRANSFER' ? SettlementType.BANK_TRANSFER : bookedPaymentType,
             idempotencyKey: `completion-${validPickup._id.toString()}`,
-            upiReference: dto.upiReference,
+            upiReference: validatedUpiReference ?? dto.upiReference,
             donationRecipientId: bookedPaymentType === SettlementType.DONATE ? String(validPickup.donationRecipientId) : undefined,
             customerAcknowledgedAt: transactionChallenge.customerAcknowledgedAt,
             automatedPayout: authorization?.method === 'UPI',
@@ -1082,6 +1124,7 @@ export class SettlementsService {
             grossWeightGrams: validPickup.totals.grossWeightGrams,
             wastageGrams: validPickup.totals.wastageGrams,
             netWeightGrams: validPickup.totals.netWeightGrams,
+            totalPieceCount: validPickup.totals.totalPieceCount ?? validPickup.items.reduce((sum, item) => sum + (item.unit === 'PIECE' ? item.pieceCount ?? 0 : 0), 0),
             totalAmount: validPickup.totals.totalAmount,
             settlementDetails: {
               settlementId: recorded._id.toString(),

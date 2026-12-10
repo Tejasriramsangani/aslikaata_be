@@ -380,7 +380,7 @@ export function signPhotoUpload(now: number = Date.now()): SignedUpload | null {
   };
 }
 
-export type CatalogImageTarget = 'CATEGORY' | 'MATERIAL' | 'EMPLOYEE';
+export type CatalogImageTarget = 'CATEGORY' | 'MATERIAL' | 'EMPLOYEE' | 'CUSTOMER';
 
 /** A signed, single-target upload. The random public id prevents replacements from overwriting a live asset. */
 export function signCatalogImageUpload(

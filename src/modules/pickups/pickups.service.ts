@@ -36,6 +36,7 @@ import {
   ItemMeasurementInput,
   ApproveSummaryDto,
   CreateDraftPurchaseLineDto,
+  CreateCustomPurchaseLineDto,
 } from './dto/field-ops.dto.js';
 import { SequenceService } from '../../common/database/sequence.service.js';
 import { TransactionRunner } from '../../common/database/transaction-runner.js';
@@ -69,6 +70,9 @@ import { OrderClassificationService } from '../routing/services/order-classifica
 import { BulkAutoAssignService } from '../routing/services/bulk-auto-assign.service.js';
 import { RouteRunsService } from '../routing/services/route-runs.service.js';
 import { DivisionService } from '../routing/services/division.service.js';
+import { CanonicalLocationService } from '../routing/services/canonical-location.service.js';
+import { isValidCoordinate, validateCustomerPickupServiceability } from '../routing/services/serviceability.service.js';
+import { GoogleGeoService } from '../geo/google-geo.service.js';
 import { AppSettingsService } from '../routing/services/app-settings.service.js';
 import { HolidayService } from '../routing/services/holiday.service.js';
 import { UserRole } from '../../common/decorators/roles.decorator.js';
@@ -160,6 +164,8 @@ export class PickupsService {
     @Optional() @InjectModel(DonationRecipient.name) private readonly donationRecipientModel?: Model<DonationRecipientDocument>,
     @Optional() @InjectModel(Settlement.name) private readonly settlementModel?: Model<SettlementDocument>,
     @Optional() private readonly scrapTypesService?: ScrapTypesService,
+    @Optional() private readonly canonicalLocationService?: CanonicalLocationService,
+    @Optional() private readonly googleGeoService?: GoogleGeoService,
   ) {}
 
   /** Returns organization-wide manual choices and explains why each choice is unavailable. */
@@ -168,7 +174,7 @@ export class PickupsService {
     _adminUserId: string,
     _staffRole?: string,
   ): Promise<{ employees: Array<Record<string, unknown>>; vehicles: Array<Record<string, unknown>> }> {
-    const pickup = await this.pickupModel.findById(pickupId).select('divisionId status assignment scheduledDate timeSlotId estimatedWeightSnapshot').lean();
+    const pickup = await this.pickupModel.findById(pickupId).select('divisionId status assignment scheduledDate timeSlotId estimatedWeightSnapshot estimatedPieceCount').lean();
     if (!pickup) throw new NotFoundException('Pickup not found.');
     if (![PickupStatus.REQUESTED, PickupStatus.SCHEDULED].includes(pickup.status) || pickup.assignment?.employeeProfileId) {
       throw new BadRequestException('Manual assignment options are available only for an unassigned requested or scheduled pickup.');
@@ -340,11 +346,39 @@ export class PickupsService {
   // --- Phase 3 Methods: Booking, Assignment & Transit ---
 
   async requestPickup(customerId: string, dto: RequestPickupDto, actor?: { userId: string; role: string; name?: string }): Promise<PickupDocument> {
+    // Admin staff cannot attest to the customer's current physical location.
+    if (actor?.role === UserRole.ADMIN) {
+      throw new ServiceUnavailableException('On-behalf pickup booking is unavailable until customer location verification is approved.');
+    }
+    if (dto.settlementPreference !== SettlementPreference.CASH && dto.settlementPreference !== SettlementPreference.UPI) {
+      throw new BadRequestException('Choose Cash or UPI for a new pickup.');
+    }
     // The requested address must belong to the customer; never substitute another address.
     const address = (dto.addressId && isValidObjectId(dto.addressId))
       ? await this.addressModel.findOne({ _id: dto.addressId, userId: customerId })
       : null;
     if (!address) throw new BadRequestException('Select a valid pickup address.');
+
+    const [lng, lat] = address.location?.coordinates ?? [];
+    if (!isValidCoordinate(lat, lng)) {
+      throw new BadRequestException({ code: 'PICKUP_ADDRESS_VERIFICATION_REQUIRED', message: 'Verify the selected pickup address again.' });
+    }
+    if (!this.googleGeoService) throw new ServiceUnavailableException('Google location verification is unavailable.');
+    let addressPlace: Awaited<ReturnType<GoogleGeoService['reverse']>>;
+    try {
+      addressPlace = await this.googleGeoService.reverse(lat, lng);
+    } catch {
+      throw new ServiceUnavailableException({ code: 'PICKUP_ADDRESS_VERIFICATION_REQUIRED', message: 'Verify the selected pickup address again.' });
+    }
+    validateCustomerPickupServiceability({ addressPlace });
+
+    if (!this.canonicalLocationService) throw new ServiceUnavailableException('Pickup service is temporarily unavailable.');
+    let division: Awaited<ReturnType<CanonicalLocationService['getCanonicalDivision']>>;
+    try {
+      division = await this.canonicalLocationService.getCanonicalDivision();
+    } catch {
+      throw new ServiceUnavailableException('Canonical Vijayawada Service Location is unavailable.');
+    }
 
     if (!this.settingsService || !this.holidayService) throw new ServiceUnavailableException('Pickup scheduling is unavailable.');
     const requested = new Date(`${dto.scheduledDate}T00:00:00.000Z`);
@@ -355,9 +389,7 @@ export class PickupsService {
     }
     const days = await this.settingsService.getWorkingDays();
     if (!days.includes(requested.getUTCDay() || 7)) throw new BadRequestException('Pickup service is closed on the selected day.');
-    const division = this.divisionService ? await this.divisionService.findDivisionForAddress({ pincode: address.pincode, location: address.location }) : null;
-    if (this.divisionService && !division) throw new BadRequestException('This pickup address is outside our configured service coverage.');
-    if (this.divisionService && division) {
+    if (division) {
       if (!this.financialPosting) throw new ServiceUnavailableException('Pickup booking is temporarily unavailable. Please ask support to check Service Location readiness.');
       const readiness = await this.financialPosting.pickupCompletionAccountReadiness(String(division._id), 'CASH');
       if (!readiness.ready) throw new ServiceUnavailableException('Pickup booking is temporarily unavailable. The service location is not financially ready. Please try again later.');
@@ -370,11 +402,12 @@ export class PickupsService {
       : null;
     if (!slot || !slot.isActive || slot.isArchived) throw new BadRequestException('Select an available pickup time slot.');
 
-    // 3. Resolve WeightRange
-    let weightRange = (dto.estimatedWeightRangeId && isValidObjectId(dto.estimatedWeightRangeId))
+    // A piece-only estimate can replace weight, but eligibility is checked after mapped
+    // products have been resolved. Existing weight-based requests retain the same revision check.
+    let weightRange = dto.estimatedWeightRangeId && isValidObjectId(dto.estimatedWeightRangeId)
       ? await this.weightRangeModel.findById(dto.estimatedWeightRangeId)
       : null;
-    if (!weightRange || !matchesActiveWeightRangeRevision(weightRange, dto.estimatedWeightRangeRevision)) {
+    if (dto.estimatedWeightRangeId && (!weightRange || dto.estimatedWeightRangeRevision == null || !matchesActiveWeightRangeRevision(weightRange, dto.estimatedWeightRangeRevision))) {
       throw new BadRequestException('Available weight ranges changed. Refresh the catalog and select a range again.');
     }
 
@@ -450,6 +483,20 @@ export class PickupsService {
       throw new BadRequestException('Please select at least one scrap type.');
     }
 
+    const mappedProductIds = Array.from(new Set(selectedScrapTypeSnapshots.flatMap((item) => item.mappedProductIds || [])));
+    const selectedMappedProducts = mappedProductIds.length
+      ? (await this.catalogService.listProducts(undefined, true)).filter((product) => mappedProductIds.includes(product._id.toString()))
+      : [];
+    const exclusivelyPieceMapped = mappedProductIds.length > 0 && selectedMappedProducts.length === mappedProductIds.length &&
+      selectedMappedProducts.every((product) => (product.pricingModel ?? 'FIXED_PER_KG') !== 'FIXED_PER_KG');
+    const validPieceEstimate = Number.isSafeInteger(dto.estimatedPieceCount) && dto.estimatedPieceCount! > 0 && dto.estimatedPieceCount! <= 100000;
+    if (!weightRange && !(exclusivelyPieceMapped && validPieceEstimate)) {
+      throw new BadRequestException('Select an estimated weight range, or provide a positive piece estimate for piece-only mapped scrap types.');
+    }
+    if (dto.estimatedPieceCount !== undefined && (!exclusivelyPieceMapped || !validPieceEstimate)) {
+      throw new BadRequestException('A positive whole-number piece estimate is allowed only for scrap types mapped exclusively to piece-priced products.');
+    }
+
     // New clients submit material IDs. Older APKs remain compatible with category-only requests.
     // Never trust the displayed client rate: eligibility and an active authoritative rate are checked now.
     let requestedProductIds: string[] = [];
@@ -484,13 +531,7 @@ export class PickupsService {
     if (dto.settlementPreference === SettlementPreference.UPI && !customerUpiId) {
       throw new BadRequestException('Enter a valid UPI ID before booking a UPI pickup.');
     }
-    const donationRecipientId = dto.settlementPreference === SettlementPreference.DONATE ? dto.donationRecipientId : null;
-    if (dto.settlementPreference === SettlementPreference.DONATE) {
-      if (!donationRecipientId || !this.donationRecipientModel ||
-        !await this.donationRecipientModel.exists({ _id: donationRecipientId, isActive: true })) {
-        throw new BadRequestException('Select an active donation recipient before booking a donation pickup.');
-      }
-    }
+    const donationRecipientId = null;
 
     const pickupCode = await this.sequenceService.generatePickupCode(
       async (code) => !!(await this.pickupModel.exists({ pickupCode: code })),
@@ -511,8 +552,10 @@ export class PickupsService {
       throw new BadRequestException('The selected time slot changed. Refresh availability and choose another slot.');
     }
     slot = currentSlot;
-    const currentWeightRange = await this.weightRangeModel.findById(dto.estimatedWeightRangeId).session(session);
-    if (!currentWeightRange || !matchesActiveWeightRangeRevision(currentWeightRange, dto.estimatedWeightRangeRevision)) {
+    const currentWeightRange = dto.estimatedWeightRangeId
+      ? await this.weightRangeModel.findById(dto.estimatedWeightRangeId).session(session)
+      : null;
+    if (dto.estimatedWeightRangeId && (!currentWeightRange || dto.estimatedWeightRangeRevision == null || !matchesActiveWeightRangeRevision(currentWeightRange, dto.estimatedWeightRangeRevision))) {
       throw new BadRequestException('Available weight ranges changed. Refresh the catalog and select a range again.');
     }
     weightRange = currentWeightRange;
@@ -546,8 +589,9 @@ export class PickupsService {
         endTime: slot.endTime,
         displayLabel: slot.displayLabel,
       },
-      estimatedWeightRangeId: weightRange._id.toString(),
-      estimatedWeightSnapshot: snapshotWeightRange(weightRange),
+      estimatedWeightRangeId: weightRange?._id?.toString() ?? null,
+      estimatedWeightSnapshot: weightRange ? snapshotWeightRange(weightRange) : null,
+      estimatedPieceCount: dto.estimatedPieceCount ?? null,
       categories: categoryIds,
       selectedScrapTypes,
       selectedScrapTypeSnapshots,
@@ -576,12 +620,12 @@ export class PickupsService {
     } = {
       orderType: 'BULK',
       limitKgApplied: 10,
-      rangeMinKg: (weightRange.minGrams || 0) / 1000,
-      rangeMaxKg: (weightRange.maxGrams || 0) / 1000,
+      rangeMinKg: (weightRange?.minGrams || 0) / 1000,
+      rangeMaxKg: (weightRange?.maxGrams || 0) / 1000,
       decidedAt: new Date(),
     };
 
-    if (this.classificationService) {
+    if (this.classificationService && weightRange) {
       orderMeta = await this.classificationService.classify({
         minGrams: weightRange.minGrams,
         maxGrams: weightRange.maxGrams,
@@ -694,7 +738,6 @@ export class PickupsService {
       PickupStatus.ARRIVED,
       PickupStatus.VERIFIED,
       PickupStatus.IN_PROGRESS,
-      PickupStatus.CUSTOMER_CONFIRMED,
       PickupStatus.SETTLED,
       PickupStatus.COMPLETED,
       PickupStatus.CANCELLED,
@@ -794,6 +837,7 @@ export class PickupsService {
     const lockedStatuses = [
       PickupStatus.VERIFIED,
       PickupStatus.IN_PROGRESS,
+      PickupStatus.CUSTOMER_CONFIRMED,
       PickupStatus.CUSTOMER_CONFIRMED,
       PickupStatus.SETTLED,
       PickupStatus.COMPLETED,
@@ -1150,12 +1194,18 @@ export class PickupsService {
     const requested = [...new Set((pickup.requestedProducts || []).map(String))];
     if (!requested.length) return;
     const existingKeys = new Set((pickup.purchaseDraftLines || []).map((line) => line.idempotencyKey));
+    // Older collections may already have a server-owned line for a customer request
+    // under an employee or migrated idempotency key. Do not create a second line
+    // merely because its key differs from the current customer-requested key.
+    const existingRequestedProducts = new Set((pickup.purchaseDraftLines || [])
+      .filter((line) => line.customerRequested)
+      .map((line) => String(line.productId)));
     const products = await this.catalogService.listProducts(undefined, true);
     const byId = new Map(products.map((product) => [String(product._id), product]));
     let changed = false;
     for (const productId of requested) {
       const key = `customer-requested:${productId}`;
-      if (existingKeys.has(key)) continue;
+      if (existingKeys.has(key) || existingRequestedProducts.has(productId)) continue;
       const product = byId.get(productId);
       if (!product) continue; // An inactive historical request remains visible but cannot become a purchase line.
       pickup.purchaseDraftLines ??= [];
@@ -1165,6 +1215,7 @@ export class PickupsService {
       };
       pickup.purchaseDraftLines.push(line);
       existingKeys.add(key);
+      existingRequestedProducts.add(productId);
       changed = true;
     }
     if (changed) await pickup.save({ session });
@@ -1181,9 +1232,84 @@ export class PickupsService {
     }
     if (pickup.status === PickupStatus.IN_PROGRESS) await this.ensureRequestedDraftPurchaseLines(pickup, employeeUserId);
     return (pickup.purchaseDraftLines || []).map((line) => ({
-      lineItemId: line.lineItemId, productId: String(line.productId), idempotencyKey: line.idempotencyKey,
-      customerRequested: line.customerRequested, createdAt: line.createdAt, removedAt: line.removedAt ?? null,
+      lineItemId: line.lineItemId,
+      productId: line.productId ? String(line.productId) : null,
+      idempotencyKey: line.idempotencyKey,
+      customerRequested: line.customerRequested,
+      createdAt: line.createdAt,
+      removedAt: line.removedAt ?? null,
+      pieceIds: line.pieceIds || [],
+      isCustom: Boolean(line.isCustom),
+      categoryName: line.categoryName ?? null,
+      productName: line.productName ?? null,
+      measurementType: line.measurementType ?? null,
+      quantity: line.quantity ?? null,
+      manualRatePaise: line.manualRatePaise ?? null,
+      amountPaise: line.amountPaise ?? null,
     }));
+  }
+
+  async setPurchaseLinePieceCount(pickupId: string, employeeUserId: string, lineItemId: string, pieceCount: number) {
+    if (!this.scrapPhotoEvidence) throw new ServiceUnavailableException('Piece evidence service is unavailable.');
+    const employee = await this.employeeProfileModel.findOne({ userId: employeeUserId });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+    const pickup = await this.pickupModel.findById(pickupId);
+    if (!pickup) throw new NotFoundException('Pickup not found.');
+    const line = (pickup.purchaseDraftLines || []).find((entry) => entry.lineItemId === lineItemId && !entry.removedAt);
+    if (!line) throw new NotFoundException('Active purchase line not found.');
+    const isCustomPiece = Boolean((line as any).isCustom && (line as any).measurementType === 'PIECE');
+    if (!isCustomPiece) {
+      const product = (await this.catalogService.listProducts(undefined, true)).find((entry) => String(entry._id) === String(line.productId));
+      if (!product || product.pricingModel === 'FIXED_PER_KG') throw new BadRequestException('Piece slots are available only for active PIECE products.');
+    }
+    await this.editablePurchaseRevision(pickup, String(employee._id));
+    return this.scrapPhotoEvidence.setPieceSlots({ pickupId, lineItemId, employeeId: employeeUserId, pieceCount });
+  }
+
+  /** Compare and swap the persisted review state before any employee mutation. */
+  private async editablePurchaseRevision(pickup: PickupDocument, employeeProfileId: string): Promise<PickupDocument> {
+    if (String(pickup.assignment?.employeeProfileId || '') !== employeeProfileId) {
+      throw new ForbiddenException('Only the assigned employee may edit this collection.');
+    }
+    if (pickup.status === PickupStatus.IN_PROGRESS) return pickup;
+    if (![PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) {
+      throw new ConflictException('Purchase lines can be added only during active collection.');
+    }
+    const snapshot = pickup.status === PickupStatus.SUMMARY_READY && pickup.confirmation?.summaryHash
+      ? { revisionVersion: pickup.collectionSession?.revisionVersion || 1,
+          summaryVersion: pickup.summaryVersion || 0, summaryHash: pickup.confirmation.summaryHash,
+          items: JSON.parse(JSON.stringify(pickup.items)) as PickupItem[],
+          totals: JSON.parse(JSON.stringify(pickup.totals)) as typeof pickup.totals, savedAt: new Date() }
+      : null;
+    const update: Record<string, unknown> = {
+      $set: { status: PickupStatus.IN_PROGRESS, 'confirmation.summaryHash': null,
+        'timestamps.reviewStartedAt': null, 'timestamps.reviewStartedSummaryHash': null,
+        collectionSession: { ...(pickup.collectionSession ? JSON.parse(JSON.stringify(pickup.collectionSession)) : {}),
+          revisionVersion: (pickup.collectionSession?.revisionVersion || 1) + 1 } },
+      $inc: { __v: 1 },
+    };
+    if (snapshot) update.$push = { reviewSnapshots: snapshot };
+    const transition = async (session?: ClientSession) => {
+      const reopened = await this.pickupModel.findOneAndUpdate({ _id: pickup._id,
+        status: pickup.status, __v: pickup.__v ?? 0,
+        'assignment.employeeProfileId': employeeProfileId,
+        'confirmation.confirmedAt': null }, update, { new: true, ...(session ? { session } : {}) });
+      if (reopened && this.outboxService) await this.outboxService.createEvent('pickup.status_changed', {
+        pickupId: String(reopened._id), pickupCode: reopened.pickupCode, customerId: reopened.customerId,
+        fromStatus: pickup.status, toStatus: PickupStatus.IN_PROGRESS, actorRole: UserRole.EMPLOYEE,
+        revisionVersion: reopened.collectionSession?.revisionVersion,
+      }, session);
+      return reopened;
+    };
+    const reopened = this.transactionRunner && this.outboxService
+      ? await this.transactionRunner.runInTransaction((session) => transition(session))
+      : await transition();
+    if (reopened) return reopened;
+    const current = await this.pickupModel.findById(pickup._id);
+    if (!current) throw new NotFoundException('Pickup not found.');
+    if (String(current.assignment?.employeeProfileId || '') !== employeeProfileId) throw new ForbiddenException('Pickup assignment changed.');
+    if (current.status === PickupStatus.IN_PROGRESS) return current;
+    throw new ConflictException('Collection changed while reopening. Reload its latest revision.');
   }
 
   async createDraftPurchaseLine(pickupId: string, employeeUserId: string, dto: CreateDraftPurchaseLineDto) {
@@ -1194,7 +1320,7 @@ export class PickupsService {
     const pickup = await this.pickupModel.findById(pickupId);
     if (!pickup) throw new NotFoundException('Pickup not found.');
     if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) throw new ForbiddenException('Only the assigned employee may add purchase lines.');
-    if (pickup.status !== PickupStatus.IN_PROGRESS) throw new BadRequestException('Purchase lines can be added only during active collection.');
+    if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) throw new BadRequestException('Purchase lines can be added only during active collection.');
     const prior = (pickup.purchaseDraftLines || []).find((line) => line.idempotencyKey === key);
     if (prior) {
       if (String(prior.productId) !== dto.productId) throw new ConflictException('This idempotency key is already bound to another product.');
@@ -1203,10 +1329,11 @@ export class PickupsService {
     }
     const product = (await this.catalogService.listProducts(undefined, true)).find((candidate) => String(candidate._id) === dto.productId);
     if (!product) throw new BadRequestException('Selected scrap product is inactive or unavailable.');
+    const editable = await this.editablePurchaseRevision(pickup, String(employee._id));
     const line = { lineItemId: randomUUID(), productId: String(product._id), createdByEmployeeUserId: employeeUserId,
       idempotencyKey: key, customerRequested: false, createdAt: new Date(), removedAt: null };
     const result = await this.pickupModel.updateOne({
-      _id: pickupId, status: PickupStatus.IN_PROGRESS,
+      _id: pickupId, status: PickupStatus.IN_PROGRESS, __v: editable.__v ?? 0,
       'assignment.employeeProfileId': String(employee._id),
       purchaseDraftLines: { $not: { $elemMatch: { idempotencyKey: key } } },
     }, { $push: { purchaseDraftLines: line }, $inc: { __v: 1 } });
@@ -1223,6 +1350,137 @@ export class PickupsService {
     return { lineItemId: line.lineItemId, productId: line.productId, customerRequested: false, createdAt: line.createdAt };
   }
 
+  async createCustomPurchaseLine(pickupId: string, employeeUserId: string, dto: CreateCustomPurchaseLineDto) {
+    const key = dto.idempotencyKey.trim();
+    if (!key || key.length > 160) throw new BadRequestException('A valid idempotency key is required.');
+    const productName = dto.productName.trim();
+    if (productName.length < 2) throw new BadRequestException('Product name must be at least 2 characters.');
+    if (dto.measurementType === 'PIECE' && !Number.isInteger(dto.quantity)) {
+      throw new BadRequestException('Piece quantity must be a whole integer.');
+    }
+
+    const employee = await this.employeeProfileModel.findOne({ userId: employeeUserId });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+    const pickup = await this.pickupModel.findById(pickupId);
+    if (!pickup) throw new NotFoundException('Pickup not found.');
+    if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) {
+      throw new ForbiddenException('Only the assigned employee may add purchase lines.');
+    }
+    if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) {
+      throw new BadRequestException('Purchase lines can be added only during active collection.');
+    }
+
+    const prior = (pickup.purchaseDraftLines || []).find((line: any) => line.idempotencyKey === key);
+    if (prior) {
+      if ((prior as any).removedAt) throw new ConflictException('This custom line was removed; use a new idempotency key.');
+      return prior;
+    }
+
+    const amountPaise = Math.round(dto.quantity * dto.manualRatePaise);
+    const editable = await this.editablePurchaseRevision(pickup, String(employee._id));
+    const line: any = {
+      lineItemId: randomUUID(),
+      isCustom: true,
+      categoryName: 'Others',
+      productName,
+      measurementType: dto.measurementType,
+      quantity: dto.quantity,
+      manualRatePaise: dto.manualRatePaise,
+      amountPaise,
+      createdByEmployeeUserId: employeeUserId,
+      idempotencyKey: key,
+      customerRequested: false,
+      ...(dto.measurementType === 'PIECE' ? { pieceIds: Array.from({ length: dto.quantity }, () => randomUUID()) } : {}),
+      createdAt: new Date(),
+      removedAt: null,
+    };
+
+    const result = await this.pickupModel.updateOne(
+      {
+        _id: pickupId,
+        __v: editable.__v ?? 0,
+        'assignment.employeeProfileId': String(employee._id),
+        purchaseDraftLines: { $not: { $elemMatch: { idempotencyKey: key } } },
+      },
+      { $push: { purchaseDraftLines: line }, $inc: { __v: 1 } },
+    );
+    if (!result.modifiedCount) {
+      throw new ConflictException('Pickup changed while adding custom purchase line. Refresh and retry.');
+    }
+    return line;
+  }
+
+  async updateCustomPurchaseLine(
+    pickupId: string,
+    employeeUserId: string,
+    lineItemId: string,
+    dto: Partial<CreateCustomPurchaseLineDto>,
+  ) {
+    const employee = await this.employeeProfileModel.findOne({ userId: employeeUserId });
+    if (!employee) throw new NotFoundException('Employee profile not found.');
+    const pickup = await this.pickupModel.findById(pickupId);
+    if (!pickup) throw new NotFoundException('Pickup not found.');
+    if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) {
+      throw new ForbiddenException('Only the assigned employee may update purchase lines.');
+    }
+    if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) {
+      throw new BadRequestException('Purchase lines can be updated only during active collection.');
+    }
+
+    const existing = (pickup.purchaseDraftLines || []).find(
+      (l: any) => l.lineItemId === lineItemId && l.isCustom && !l.removedAt,
+    ) as any;
+    if (!existing) throw new NotFoundException('Custom purchase line not found.');
+
+    const productName = dto.productName !== undefined ? dto.productName.trim() : existing.productName;
+    if (!productName || productName.length < 2) throw new BadRequestException('Product name must be at least 2 characters.');
+    const measurementType = dto.measurementType ?? existing.measurementType;
+    const quantity = dto.quantity !== undefined ? dto.quantity : existing.quantity;
+    if (typeof quantity !== 'number' || quantity <= 0) throw new BadRequestException('Quantity must be positive.');
+    if (measurementType === 'PIECE' && !Number.isInteger(quantity)) {
+      throw new BadRequestException('Piece quantity must be a whole integer.');
+    }
+    const manualRatePaise = dto.manualRatePaise !== undefined ? dto.manualRatePaise : existing.manualRatePaise;
+    if (!Number.isInteger(manualRatePaise) || manualRatePaise < 1) {
+      throw new BadRequestException('Manual rate must be a positive integer in paise.');
+    }
+    const amountPaise = Math.round(quantity * manualRatePaise);
+
+    const editable = await this.editablePurchaseRevision(pickup, String(employee._id));
+    const res = await this.pickupModel.updateOne(
+      {
+        _id: pickupId,
+        __v: editable.__v ?? 0,
+        'assignment.employeeProfileId': String(employee._id),
+        'purchaseDraftLines.lineItemId': lineItemId,
+      },
+      {
+        $set: {
+          'purchaseDraftLines.$.productName': productName,
+          'purchaseDraftLines.$.measurementType': measurementType,
+          'purchaseDraftLines.$.quantity': quantity,
+          'purchaseDraftLines.$.manualRatePaise': manualRatePaise,
+          'purchaseDraftLines.$.amountPaise': amountPaise,
+        },
+        $inc: { __v: 1 },
+      },
+    );
+    if (!res.modifiedCount) {
+      throw new ConflictException('Pickup changed while updating custom purchase line. Refresh and retry.');
+    }
+    let pieceIds: string[] | undefined = Array.isArray(existing.pieceIds) ? existing.pieceIds : undefined;
+    if (this.scrapPhotoEvidence) {
+      if (measurementType === 'PIECE' && (quantity !== existing.quantity || existing.measurementType !== 'PIECE' || !existing.pieceIds?.length)) {
+        const synced = await this.scrapPhotoEvidence.setPieceSlots({ pickupId, lineItemId, employeeId: employeeUserId, pieceCount: quantity });
+        pieceIds = synced.pieceIds;
+      } else if (measurementType === 'KG' && existing.pieceIds?.length) {
+        await this.scrapPhotoEvidence.setPieceSlots({ pickupId, lineItemId, employeeId: employeeUserId, pieceCount: 0 });
+        pieceIds = [];
+      }
+    }
+    return { lineItemId, isCustom: true, categoryName: 'Others', productName, measurementType, quantity, manualRatePaise, amountPaise, ...(pieceIds ? { pieceIds } : {}) };
+  }
+
   async createDraftPurchaseLinesBatch(
     pickupId: string,
     employeeUserId: string,
@@ -1237,10 +1495,9 @@ export class PickupsService {
     if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) {
       throw new ForbiddenException('Only the assigned employee may add purchase lines.');
     }
-    if (pickup.status !== PickupStatus.IN_PROGRESS) {
+    if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) {
       throw new BadRequestException('Purchase lines can be added only during active collection.');
     }
-
     const activeProducts = await this.catalogService.listProducts(undefined, true);
     const productById = new Map(activeProducts.map((p) => [String(p._id), p]));
     const existingByKey = new Map((pickup.purchaseDraftLines || []).map((l) => [l.idempotencyKey, l]));
@@ -1301,15 +1558,21 @@ export class PickupsService {
     }
 
     if (newLines.length > 0) {
+      const editable = await this.editablePurchaseRevision(pickup, String(employee._id));
       const newKeys = newLines.map((l) => l.idempotencyKey);
       const updateRes = await this.pickupModel.updateOne(
         {
           _id: pickupId,
           status: PickupStatus.IN_PROGRESS,
+          __v: editable.__v ?? 0,
           'assignment.employeeProfileId': String(employee._id),
           purchaseDraftLines: { $not: { $elemMatch: { idempotencyKey: { $in: newKeys } } } },
         },
-        { $push: { purchaseDraftLines: { $each: newLines } }, $inc: { __v: 1 } },
+        {
+          $push: { purchaseDraftLines: { $each: newLines } },
+          $set: { status: PickupStatus.IN_PROGRESS, 'confirmation.summaryHash': null },
+          $inc: { __v: 1 },
+        },
       );
       if (!updateRes.modifiedCount) {
         const refreshed = await this.pickupModel.findById(pickupId);
@@ -1317,7 +1580,7 @@ export class PickupsService {
         if (String(refreshed.assignment?.employeeProfileId || '') !== String(employee._id)) {
           throw new ForbiddenException('Pickup assignment changed.');
         }
-        if (refreshed.status !== PickupStatus.IN_PROGRESS) {
+        if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(refreshed.status)) {
           throw new ConflictException('Pickup is no longer in active collection.');
         }
         throw new ConflictException('Concurrent purchase-line update detected. Retry with the same idempotency keys.');
@@ -1333,15 +1596,26 @@ export class PickupsService {
     const pickup = await this.pickupModel.findById(pickupId);
     if (!pickup) throw new NotFoundException('Pickup not found.');
     if (String(pickup.assignment?.employeeProfileId || '') !== String(employee._id)) throw new ForbiddenException('Only the assigned employee may remove purchase lines.');
-    if (pickup.status !== PickupStatus.IN_PROGRESS) throw new ConflictException('Purchase lines cannot be removed after measurement finalization.');
+    if (![PickupStatus.IN_PROGRESS, PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) throw new ConflictException('Purchase lines cannot be removed after measurement finalization.');
     const line = (pickup.purchaseDraftLines || []).find((candidate) => candidate.lineItemId === lineItemId);
     if (!line || line.removedAt) throw new NotFoundException('Active purchase line not found.');
     if (line.createdByEmployeeUserId !== employeeUserId) throw new ForbiddenException('Purchase line belongs to a different assigned employee.');
+    const editable = await this.editablePurchaseRevision(pickup, String(employee._id));
     const removedAt = new Date();
     const result = await this.pickupModel.updateOne({
-      _id: pickupId, status: PickupStatus.IN_PROGRESS, __v: pickup.__v ?? 0, 'assignment.employeeProfileId': String(employee._id),
+      _id: pickupId,
+      status: PickupStatus.IN_PROGRESS,
+      __v: editable.__v ?? 0,
+      'assignment.employeeProfileId': String(employee._id),
       purchaseDraftLines: { $elemMatch: { lineItemId, removedAt: null } },
-    }, { $set: { 'purchaseDraftLines.$.removedAt': removedAt }, $inc: { __v: 1 } });
+    }, {
+      $set: {
+        'purchaseDraftLines.$.removedAt': removedAt,
+        status: PickupStatus.IN_PROGRESS,
+        'confirmation.summaryHash': null,
+      },
+      $inc: { __v: 1 },
+    });
     if (!result.modifiedCount) throw new ConflictException('Purchase line changed or collection finalized. Refresh before continuing.');
     return { lineItemId, removedAt };
   }
@@ -1617,6 +1891,20 @@ export class PickupsService {
    * calculates line and total amounts in integer paise (Rule 5.3), computes summaryHash,
    * locks items and transitions pickup to SUMMARY_READY.
    */
+  async reopenForEditing(employeeUserId: string, pickupId: string): Promise<PickupDocument> {
+    const employee = await this.employeeProfileModel.findOne({ userId: employeeUserId });
+    if (!employee) throw new NotFoundException('Employee profile not found');
+    const pickup = await this.pickupModel.findById(pickupId);
+    if (!pickup) throw new NotFoundException('Pickup not found');
+    if (!pickup.assignment?.employeeProfileId || String(pickup.assignment.employeeProfileId) !== String(employee._id)) {
+      throw new ForbiddenException('Access denied');
+    }
+    if (![PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status)) {
+      throw new BadRequestException(`Cannot reopen pickup in ${pickup.status} status for editing.`);
+    }
+    return this.editablePurchaseRevision(pickup, String(employee._id));
+  }
+
   async recordItems(
     pickupId: string,
     employeeUserId: string,
@@ -1640,7 +1928,6 @@ export class PickupsService {
       PickupStatus.IN_PROGRESS,
       PickupStatus.MEASURED,
       PickupStatus.SUMMARY_READY,
-      PickupStatus.CUSTOMER_CONFIRMED,
     ];
 
     if (!allowedEntryStatuses.includes(pickup.status)) {
@@ -1648,18 +1935,13 @@ export class PickupsService {
         `Cannot record measurements when pickup is in ${pickup.status} status. Pickup must be started first.`,
       );
     }
-    const hasFinalizedEvidenceSnapshot = pickup.items.some((item) => item.lineItemId && (item.purchaseEvidence || []).some((entry) => entry.evidenceId));
-    if (hasFinalizedEvidenceSnapshot) {
-      if (dto.items.some((item) => (item.evidenceUrls || []).length)) throw new BadRequestException('Client-supplied image URLs are not accepted as purchase evidence.');
-      if (matchesFinalizedMeasurementInput(pickup.items, dto.items)) return pickup;
-      throw new ConflictException('This purchase and its evidence are already finalized. A conflicting measurement cannot replace the saved purchase snapshot.');
-    }
+    if ([PickupStatus.MEASURED, PickupStatus.SUMMARY_READY].includes(pickup.status) && matchesFinalizedMeasurementInput(pickup.items, dto.items)) return pickup;
 
     const activeProducts = await this.catalogService.listProducts(undefined, true);
     const productById = new Map(activeProducts.map((product) => [product._id.toString(), product]));
     const activeDraftLines = (pickup.purchaseDraftLines || []).filter((line) => !line.removedAt);
     const submittedLines = new Map(dto.items.map((item) => [item.lineItemId, item.productId]));
-    if (dto.items.length !== activeDraftLines.length || activeDraftLines.some((line) => submittedLines.get(line.lineItemId) !== String(line.productId))) {
+    if (dto.items.length !== activeDraftLines.length || activeDraftLines.some((line) => (line as any).isCustom ? !submittedLines.has(line.lineItemId) : submittedLines.get(line.lineItemId) !== String(line.productId))) {
       throw new BadRequestException('Measurement must include exactly every active purchase line. Remove unwanted lines before finalizing.');
     }
     const processedItems: PickupItem[] = [];
@@ -1668,6 +1950,7 @@ export class PickupsService {
     let grossTotal = 0;
     let wastageTotal = 0;
     let netTotal = 0;
+    let pieceTotal = 0;
     let grandAmountTotal = 0;
 
     for (const itemInput of dto.items) {
@@ -1676,7 +1959,8 @@ export class PickupsService {
       const matchingDraftLines = (pickup.purchaseDraftLines || []).filter((line) => line.lineItemId === itemInput.lineItemId && !line.removedAt);
       if (matchingDraftLines.length > 1) throw new ConflictException('Duplicate active server purchase line identifiers were detected. Contact support before finalizing.');
       const draftLine = matchingDraftLines[0];
-      if (!draftLine || String(draftLine.productId) !== itemInput.productId) {
+      const isCustomDraft = Boolean((draftLine as any)?.isCustom);
+      if (!draftLine || (!isCustomDraft && String(draftLine.productId) !== itemInput.productId)) {
         throw new BadRequestException('Each measured product must reference its existing active server-owned purchase line.');
       }
       if (draftLine.createdByEmployeeUserId !== employeeUserId) throw new ForbiddenException('Purchase line belongs to a different assigned employee.');
@@ -1687,19 +1971,49 @@ export class PickupsService {
         seenEvidenceIds.add(evidenceId);
       }
       const purchaseEvidence = await this.scrapPhotoEvidence.getVerifiedEvidenceForMeasurement({ pickupId, lineItemId: draftLine.lineItemId,
-        productId: itemInput.productId, employeeId: employeeUserId, evidenceIds: itemInput.evidenceIds });
+        productId: isCustomDraft ? null : (itemInput.productId ?? null), employeeId: employeeUserId, evidenceIds: itemInput.evidenceIds });
+      if (isCustomDraft) {
+        const isKg = (draftLine as any).measurementType !== 'PIECE';
+        const ratePaise = Number((draftLine as any).manualRatePaise || 0);
+        const netWeightGrams = isKg ? WeightUtil.calculateNetWeight(itemInput.grossWeightGrams ?? Math.round(Number((draftLine as any).quantity || 0) * 1000), itemInput.wastageGrams || 0) : 0;
+        const pieceCount = isKg ? 0 : (itemInput.pieceCount ?? Number((draftLine as any).quantity || 0));
+        if (!isKg && itemInput.evidenceIds.length !== pieceCount) {
+          throw new BadRequestException(`Individual photo evidence is required for each piece (exactly ${pieceCount} photo(s) required).`);
+        }
+        const amountPaise = isKg ? Math.round((netWeightGrams / 1000) * ratePaise) : Math.round(pieceCount * ratePaise);
+        const gw = isKg ? (itemInput.grossWeightGrams ?? netWeightGrams) : 0;
+        grossTotal += gw;
+        netTotal += netWeightGrams;
+        pieceTotal += pieceCount;
+        grandAmountTotal += amountPaise;
+        processedItems.push({
+          lineItemId: draftLine.lineItemId,
+          productName: String((draftLine as any).productName || 'Custom Scrap Item'),
+          grossWeightGrams: gw,
+          wastageGrams: isKg ? (itemInput.wastageGrams || 0) : 0,
+          netWeightGrams,
+          pricingModel: isKg ? 'FIXED_PER_KG' : 'FIXED_PER_PIECE',
+          unit: isKg ? 'KG' : 'PIECE',
+          pieceCount,
+          appliedUnitRatePaise: ratePaise,
+          ratePerKgSnapshot: isKg ? ratePaise : 0,
+          amount: amountPaise,
+          purchaseEvidence: purchaseEvidence as PickupItem['purchaseEvidence'],
+        } as any);
+        continue;
+      }
       // Booking is only a customer declaration. At collection, require the product to remain in the
       // active hierarchy and snapshot the currently published rate rather than any client-submitted price.
+      if (!itemInput.productId) throw new BadRequestException('Catalogue productId is required for non-custom items.');
       const matchedProduct = productById.get(itemInput.productId);
       if (!matchedProduct) throw new BadRequestException('One or more selected products are no longer active for pickup.');
       const activeRate = await this.catalogService.getActiveRateForProduct(itemInput.productId);
 
       const model = (matchedProduct.pricingModel ?? 'FIXED_PER_KG') as PricingModel;
-      if (model !== 'FIXED_PER_KG' && !(process.env.NODE_ENV === 'test' && process.env.E2E_BROWSER_TESTS === 'true' && process.env.E2E_ISOLATION_CONFIRMED === 'true' && process.env.ENABLE_UNIT_AWARE_PICKUP_SETTLEMENT === 'true')) {
-        throw new ServiceUnavailableException('Piece pricing is unavailable until settlement and inventory verification is complete.');
-      }
       if (model !== (activeRate.pricingModel ?? 'FIXED_PER_KG')) throw new BadRequestException('The product rate changed. Refresh and try again.');
       const isKg = model === 'FIXED_PER_KG';
+      const savedLine = pickup.items.find((item) => item.lineItemId === draftLine.lineItemId && item.pricingModel === model);
+      const fixedUnitRatePaise = savedLine?.appliedUnitRatePaise || (isKg ? activeRate.ratePerKg : activeRate.ratePerPiece);
       if (isKg && (itemInput.grossWeightGrams == null || itemInput.pieceCount !== undefined || itemInput.evaluatedRatePaise !== undefined) ||
           !isKg && (itemInput.grossWeightGrams !== undefined || itemInput.wastageGrams !== undefined || itemInput.pieceCount == null)) {
         throw new BadRequestException('Provide a weight for KG items or a piece count for piece items.');
@@ -1710,11 +2024,21 @@ export class PickupsService {
       try {
         priced = priceItem({ model, netWeightGrams: isKg ? netWeightGrams : undefined,
           pieceCount: isKg ? undefined : itemInput.pieceCount,
-          ratePaise: isKg ? activeRate.ratePerKg ?? undefined : activeRate.ratePerPiece ?? undefined,
+          ratePaise: fixedUnitRatePaise ?? undefined,
           minimumPaise: activeRate.minimumPerPiece ?? undefined,
           maximumPaise: activeRate.maximumPerPiece ?? undefined,
           evaluatedRatePaise: itemInput.evaluatedRatePaise });
       } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid item valuation.'); }
+      if (!isKg && itemInput.evidenceIds.length !== itemInput.pieceCount) {
+        throw new BadRequestException(`Individual photo evidence is required for each piece (exactly ${itemInput.pieceCount} photo(s) required).`);
+      }
+      if (!isKg) {
+        const covered = new Set(purchaseEvidence.map((photo) => photo.pieceId));
+        if (draftLine.pieceIds?.length !== itemInput.pieceCount || covered.size !== itemInput.pieceCount ||
+          draftLine.pieceIds?.some((pieceId) => !covered.has(pieceId))) {
+          throw new ConflictException('Each active server-owned piece must have its own verified photo. Refresh piece slots and retry.');
+        }
+      }
       const amountPaise = priced.amountPaise;
 
       processedItems.push({
@@ -1728,15 +2052,16 @@ export class PickupsService {
         pricingModel: model,
         unit: priced.unit,
         pieceCount: isKg ? 0 : itemInput.pieceCount,
+        pieceIds: isKg ? [] : (draftLine.pieceIds || []),
         appliedUnitRatePaise: priced.unitRatePaise,
         valuationReason: model === 'RANGE_PER_PIECE' ? itemInput.valuationReason!.trim() : null,
         evaluatedBy: model === 'RANGE_PER_PIECE' ? employeeUserId : null,
         evaluatedAt: model === 'RANGE_PER_PIECE' ? new Date() : null,
         wastageReason: itemInput.wastageReason?.trim() || null,
-        rateId: activeRate._id.toString(),
-        ratePerKgSnapshot: isKg ? activeRate.ratePerKg! : 0,
+        rateId: savedLine?.rateId || activeRate._id.toString(),
+        ratePerKgSnapshot: isKg ? fixedUnitRatePaise! : 0,
         amount: amountPaise,
-        purchaseEvidence: purchaseEvidence.map((evidence) => ({ evidenceId: evidence.evidenceId,
+        purchaseEvidence: purchaseEvidence.map((evidence) => ({ evidenceId: evidence.evidenceId, pieceId: evidence.pieceId,
           uploadedBy: evidence.uploadedBy, uploadedAt: evidence.uploadedAt, verifiedAt: evidence.verifiedAt,
           verificationStatus: evidence.verificationStatus })),
       });
@@ -1744,6 +2069,7 @@ export class PickupsService {
       grossTotal += isKg ? itemInput.grossWeightGrams! : 0;
       wastageTotal += isKg ? itemInput.wastageGrams || 0 : 0;
       netTotal += netWeightGrams;
+      pieceTotal += isKg ? 0 : itemInput.pieceCount!;
       grandAmountTotal += amountPaise;
     }
 
@@ -1776,19 +2102,15 @@ export class PickupsService {
       if (String(current.assignment?.employeeProfileId || '') !== String(employee._id) || !allowedEntryStatuses.includes(current.status)) {
         throw new ConflictException('Pickup assignment or status changed while measuring. Refresh and try again.');
       }
-      const hasPriorServerEvidence = current.items.some((item) => item.lineItemId && (item.purchaseEvidence || []).some((evidence) => evidence.evidenceId));
-      if (hasPriorServerEvidence) {
-        if (matchesFinalizedMeasurementInput(current.items, dto.items)) return current;
-        throw new ConflictException('This purchase and its evidence are already finalized. A conflicting measurement cannot replace the saved purchase snapshot.');
-      }
+      if (current.status === PickupStatus.SUMMARY_READY && matchesFinalizedMeasurementInput(current.items, dto.items)) return current;
       if (!session || !this.scrapPhotoEvidence) throw new ServiceUnavailableException('Purchase and evidence finalization require transactional storage.');
       for (const item of processedItems) {
-        const finalizedEvidence = await this.scrapPhotoEvidence.finalizeEvidenceForMeasurement({ pickupId, lineItemId: item.lineItemId!, productId: item.productId,
+        const finalizedEvidence = await this.scrapPhotoEvidence.finalizeEvidenceForMeasurement({ pickupId, lineItemId: item.lineItemId!, productId: item.productId ?? null,
           employeeId: employeeUserId, evidenceIds: (item.purchaseEvidence || []).map((evidence) => evidence.evidenceId!).filter(Boolean) }, session);
         item.purchaseEvidence = finalizedEvidence as PickupItem['purchaseEvidence'];
       }
       current.items = processedItems;
-      current.totals = { grossWeightGrams: grossTotal, wastageGrams: wastageTotal, netWeightGrams: netTotal, totalAmount: grandAmountTotal };
+      current.totals = { grossWeightGrams: grossTotal, wastageGrams: wastageTotal, netWeightGrams: netTotal, totalPieceCount: pieceTotal, totalAmount: grandAmountTotal };
       current.summaryVersion = (current.summaryVersion || 0) + 1;
       current.confirmation = { confirmedBy: null, method: 'IN_APP', summaryHash, confirmedAt: null };
       if (current.timestamps?.reviewStartedSummaryHash !== summaryHash) {
@@ -1825,6 +2147,9 @@ export class PickupsService {
     const applyExistingFinancialSummaryEffects = (process.env.ENABLE_EMPLOYEE_ONLINE_AUTHORIZATION === 'true' && pickup.settlementPreference === SettlementPreference.UPI)
       || (this.physicalCash?.isCustodyEnabled() === true && pickup.settlementPreference === SettlementPreference.CASH);
     if (!this.transactionRunner) throw new ServiceUnavailableException('Purchase measurement and evidence finalization require transactional storage.');
+    if (pickup.status !== PickupStatus.IN_PROGRESS) {
+      await this.editablePurchaseRevision(pickup, String(employee._id));
+    }
     return this.transactionRunner.runInTransaction(async (session) => {
       const current = await this.pickupModel.findById(pickupId).session(session);
       if (!current) throw new NotFoundException('Pickup not found');
@@ -1847,6 +2172,10 @@ export class PickupsService {
       summaryHash: pickup.confirmation?.summaryHash || null,
       isApproved: !!pickup.confirmation?.confirmedAt,
       items: pickup.items.map((item) => ({
+        lineItemId: item.lineItemId ?? null,
+        productId: item.productId ? String(item.productId) : null,
+        isCustom: Boolean((item as any).isCustom ?? !item.productId),
+        categoryName: (item as any).categoryName ?? (!item.productId ? 'Others' : null),
         productName: item.productName,
         pricingModel: item.pricingModel ?? 'FIXED_PER_KG',
         unit: item.unit ?? 'KG',
@@ -1872,6 +2201,7 @@ export class PickupsService {
         wastageKg: WeightUtil.toKgString(pickup.totals.wastageGrams),
         netWeightGrams: pickup.totals.netWeightGrams,
         netWeightKg: WeightUtil.toKgString(pickup.totals.netWeightGrams),
+        totalPieceCount: pickup.totals.totalPieceCount ?? pickup.items.reduce((sum, item) => sum + (item.unit === 'PIECE' ? item.pieceCount ?? 0 : 0), 0),
         totalAmountPaise: pickup.totals.totalAmount,
         totalAmountRupees: CurrencyUtil.toRupeesString(pickup.totals.totalAmount),
       },
@@ -2130,7 +2460,7 @@ export class PickupsService {
     if (options.date) filter.scheduledDate = options.date;
     if (options.pickupSize) filter.pickupSize = options.pickupSize;
     const [rawItems, total] = await Promise.all([
-      this.pickupModel.find(filter).select('pickupCode status pickupSize scheduledDate timeSlotSnapshot estimatedWeightSnapshot addressSnapshot.line1 addressSnapshot.city addressSnapshot.pincode assignment.employeeName categories selectedScrapTypes selectedScrapTypeSnapshots').populate('categories').sort({ createdAt: -1, _id: -1 }).skip((options.page - 1) * options.limit).limit(options.limit).lean(),
+      this.pickupModel.find(filter).select('pickupCode status pickupSize scheduledDate timeSlotSnapshot estimatedWeightSnapshot estimatedPieceCount addressSnapshot.line1 addressSnapshot.city addressSnapshot.pincode assignment.employeeName categories selectedScrapTypes selectedScrapTypeSnapshots settlementPreference customerUpiId').populate('categories').sort({ createdAt: -1, _id: -1 }).skip((options.page - 1) * options.limit).limit(options.limit).lean(),
       this.pickupModel.countDocuments(filter),
     ]);
     const items = this.scrapTypesService ? await this.scrapTypesService.withPickupScrapTypeNames(rawItems) : rawItems;
@@ -2142,15 +2472,10 @@ export class PickupsService {
     if (!pickup) { throw new NotFoundException('Pickup not found'); }
     const lockedStatuses = new Set<string>([PickupStatus.SETTLED, PickupStatus.OTP_VERIFIED, PickupStatus.INVOICED, PickupStatus.PAYMENT_PENDING, PickupStatus.COMPLETED, PickupStatus.CANCELLED]);
     if (lockedStatuses.has(pickup.status)) { throw new BadRequestException('Payment method cannot be changed after settlement has started.'); }
-    if (!['CASH', 'UPI', 'DONATE'].includes(input.settlementPreference)) { throw new BadRequestException('Invalid payment method preference.'); }
+    if (!['CASH', 'UPI'].includes(input.settlementPreference)) { throw new BadRequestException('Choose Cash or UPI as the payment method.'); }
     const trimmedUpi = typeof input.upiId === 'string' ? input.upiId.trim() : '';
     if (input.settlementPreference === 'UPI' && !/^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,64}$/.test(trimmedUpi)) { throw new BadRequestException('Please enter a valid UPI ID (for example: name@upi).'); }
     if (!this.transactionRunner || !this.otpChallengeModel || !this.settlementModel) throw new ServiceUnavailableException('Payment preference updates require transactional OTP invalidation.');
-    if (input.settlementPreference === 'DONATE') {
-      if (!input.donationRecipientId || !isValidObjectId(input.donationRecipientId)) throw new BadRequestException('Select an active donation recipient.');
-      const recipient = await this.donationRecipientModel?.findOne({ _id: input.donationRecipientId, isActive: true }).lean().exec();
-      if (!recipient) throw new BadRequestException('Selected donation recipient is unavailable.');
-    }
     await this.transactionRunner.runInTransaction(async (session) => {
       const current = await this.pickupModel.findOne({ _id: pickupId, customerId }).session(session).exec();
       if (!current || lockedStatuses.has(current.status)) throw new ConflictException('Pickup payment method can no longer be changed.');
@@ -2164,6 +2489,15 @@ export class PickupsService {
       current.donationRecipientId = input.settlementPreference === 'DONATE' ? input.donationRecipientId : null;
       await current.save({ session });
       await this.otpChallengeModel!.updateMany({ pickupId: String(current._id), purpose: OtpPurpose.PICKUP_COMPLETION, consumedAt: null }, { $set: { consumedAt: new Date() } }, { session });
+      if (this.outboxService) {
+        const assignedEmployee = current.assignment?.employeeProfileId
+          ? await this.employeeProfileModel.findById(current.assignment.employeeProfileId).select('userId').session(session).lean()
+          : null;
+        await this.outboxService.createEvent('pickup.payment_details_changed', {
+          pickupId: String(current._id), customerId: String(current.customerId),
+          employeeUserId: assignedEmployee?.userId ? String(assignedEmployee.userId) : undefined,
+        }, session);
+      }
     });
     return { pickupId: pickup._id.toString(), settlementPreference: input.settlementPreference, customerUpiId: input.settlementPreference === 'UPI' ? trimmedUpi : null, donationRecipientId: input.settlementPreference === 'DONATE' ? input.donationRecipientId : null };
   }

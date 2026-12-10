@@ -23,13 +23,9 @@ function makeService() {
       const hit = slots.find((s) => String(s._id) === String(id)) ?? null;
       return { session: () => Promise.resolve(hit), then: (r: any) => Promise.resolve(hit).then(r) };
     }),
-    find: vi.fn((filter: any) => ({
-      sort: vi.fn(() =>
-        slots
-          .filter((s) => (filter.isActive ? s.isActive : true) && (filter.isArchived?.$ne ? !s.isArchived : true))
-          .sort((a, b) => (a.startMinutes ?? 0) - (b.startMinutes ?? 0) || (a.endMinutes ?? 0) - (b.endMinutes ?? 0)),
-      ),
-    })),
+    find: vi.fn(async (filter: any) =>
+      slots.filter((s) => (filter.isActive ? s.isActive : true) && (filter.isArchived?.$ne ? !s.isArchived : true)),
+    ),
     create: vi.fn(async (docs: any[]) => {
       const doc = { ...docs[0], _id: `slot-${slots.length + 1}`, save: async () => doc };
       slots.push(doc);

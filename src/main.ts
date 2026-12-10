@@ -3,9 +3,11 @@ import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module.js';
 import { assertPortAvailable, getListenHost, isAddressInUse, portInUseMessage } from './common/startup/port.js';
 import { corsOriginCallback } from './common/config/cors-origins.js';
+import { validateEnvironmentIsolation } from './common/config/environment-isolation.js';
 
 async function bootstrap() {
   if (process.env.INTEGRATION_LIFECYCLE_TESTS) throw new Error('Integration lifecycle mode requires the separate test-only entry point');
+  validateEnvironmentIsolation(process.env);
   const logger = new Logger('Bootstrap');
   const port = Number(process.env.PORT ?? 4000);
   // Browser E2E uses a dedicated local database and must never expose its API

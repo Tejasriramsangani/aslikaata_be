@@ -19,6 +19,7 @@ import { CatalogModule } from '../catalog/catalog.module.js';
 import { OutboxModule } from '../outbox/outbox.module.js';
 import { AnalyticsModule } from '../analytics/analytics.module.js';
 import { RoutingModule } from '../routing/routing.module.js';
+import { GeoModule } from '../geo/geo.module.js';
 import { forwardRef } from '@nestjs/common';
 
 import { PickupStateMachineService } from './pickup-state-machine.service.js';
@@ -45,6 +46,7 @@ import { AdminPickupEvidenceService } from './admin-pickup-evidence.service.js';
     OutboxModule,
     AnalyticsModule,
     forwardRef(() => RoutingModule),
+    GeoModule,
     FinancialLedgerModule,
     FundAuthorizationModule,
     OperationsModule,
